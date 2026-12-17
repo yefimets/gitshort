@@ -1,0 +1,1 @@
+var e=`machine.named`,t=`machine.power`;export{t as n,e as t};

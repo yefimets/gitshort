@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./shield-alert-BJ6bPmfv.js";

@@ -1,0 +1,106 @@
+diff --git a/apps/agents/pane/src/index.ts b/apps/agents/pane/src/index.ts
+index bd62ca9..c6794d5 100644
+--- a/apps/agents/pane/src/index.ts
++++ b/apps/agents/pane/src/index.ts
+@@ -253,6 +253,15 @@ export const agents = defineModule({
+   // waited for its machine and did not go comes back here (ADR 0105).
+   start: (window) => {
+     move.start(window.sessionOf(window.home))
++    // The page that runs the machine opens its repository's first Task.
++    const { bandaVM } = globalThis as {
++      bandaVM?: { act?: (id: string, args: Record<string, string>) => void }
++    }
++    if (bandaVM)
++      bandaVM.act = (id, args) => {
++        const asked = [draftMessage, newThread].find((each) => each.id === id)
++        void asked?.run(window, args)
++      }
+     return hearBack(window)
+   },
+ })
+diff --git a/apps/browser/pane/src/BrowserPane.tsx b/apps/browser/pane/src/BrowserPane.tsx
+index f7295e8..7ef4a11 100644
+--- a/apps/browser/pane/src/BrowserPane.tsx
++++ b/apps/browser/pane/src/BrowserPane.tsx
+@@ -240,6 +240,59 @@ function BrowserPane({
+         now.current.open({ kind: browserPane.kind, args: now.current.kept }),
+     }
+   })
++  // A window with no browser of its own, as a browser's page is: every tab
++  // here is one of the machine's. One with none yet gets one, at its
++  // address, and so does one whose machine lost its tabs since the window
++  // last showed it, as after a restart.
++  const asked = useRef(new Set<string>())
++  const [old] = useState(() => readArgs(kept).tabs)
++  const all = args.tabs.map((tab) => `${tab.id}${tab.machine}`).join(" ")
++  useEffect(() => {
++    if (browserHost()) return
++    const onMachine = async (tab: Tab) => {
++      if (asked.current.has(tab.id)) return
++      if (tab.machine !== undefined) {
++        if (!old.includes(tab)) return
++        asked.current.add(tab.id)
++        const there = await readMachineTabs(engine, project)
++        if (there.some((each) => each.id === tab.machine)) return
++      }
++      asked.current.add(tab.id)
++      // The page that runs the machine may still be putting its browser in.
++      await (window as { bandaVM?: { browser?: Promise<unknown> } }).bandaVM
++        ?.browser
++      const { url } = tab
++      const answer = await engine.call("browser.open", url ? { url } : {}, {
++        project,
++      })
++      const opened = openedTab(answer)
++      if (opened === undefined) return
++      const { args } = now.current
++      const at = args.tabs.findIndex((each) => each.id === tab.id)
++      const was = args.tabs[at]
++      if (!was) {
++        // Closed while it opened.
++        await engine.call("browser.close", { tab: opened }, { project })
++        return
++      }
++      const next = {
++        ...args,
++        tabs: args.tabs.with(at, machineTab(newId(), opened, was.url)),
++      }
++      now.current = { ...now.current, args: next }
++      now.current.update(next)
++      // An address typed while it opened.
++      if (was.url && was.url !== url)
++        await engine.call(
++          "browser.navigate",
++          { tab: opened, to: was.url },
++          { project }
++        )
++      void readMachineTabs(engine, project)
++    }
++    for (const tab of args.tabs) void said(onMachine(tab))
++    // eslint-disable-next-line react-hooks/exhaustive-deps -- the same tabs
++  }, [all])
+   const ids = args.tabs.map((tab) => tab.id)
+   useEffect(
+     () => hold(ids, holder),
+@@ -1323,7 +1376,7 @@ function Notice({
+ }) {
+   if (!("banda" in window)) {
+     return (
+-      <Words>The browser shows pages in Banda's desktop window only.</Words>
++      <Words>Opening a tab on this Project's machine…</Words>
+     )
+   }
+   if (!url) return <Words>Search or type an address above.</Words>
+diff --git a/client/web/src/devices/push.ts b/client/web/src/devices/push.ts
+index 606d130..f3a2589 100644
+--- a/client/web/src/devices/push.ts
++++ b/client/web/src/devices/push.ts
+@@ -66,7 +66,7 @@ export async function standing(browser: Browser = ours()): Promise<Stand> {
+ }
+ 
+ /** The worker's file, beside the page. */
+-const WORKER = "./sw.js"
++const WORKER = "/sw.js"
+ 
+ /** This device's push key in what it keeps. */
+ const PUSH_KEY = "push"

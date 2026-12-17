@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./sparkles-Cg1yJhRU.js";

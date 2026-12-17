@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./life-buoy-2n00M4iR.js";

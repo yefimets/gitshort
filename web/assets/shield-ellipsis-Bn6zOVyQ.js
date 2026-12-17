@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./shield-ellipsis-C28V4IV2.js";

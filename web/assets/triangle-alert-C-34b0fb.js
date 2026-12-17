@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./triangle-alert-BIFJa_xd.js";

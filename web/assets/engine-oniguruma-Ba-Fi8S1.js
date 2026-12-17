@@ -1,0 +1,1 @@
+export{n as createOnigurumaEngine}from"./engine-oniguruma-BlatoLWJ.js";

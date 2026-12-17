@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./file-pen-Dyr7Svi6.js";

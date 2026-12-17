@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./gallery-thumbnails-DM1wMuEF.js";

@@ -1,0 +1,1 @@
+import{t as e}from"./utils-CxvKZuB7.js";import{t}from"./loader-circle-Wd7O_8dz.js";import{t as n}from"./jsx-runtime-LKYXHABd.js";var r=n();function i({className:n,...i}){return(0,r.jsx)(t,{"data-slot":`spinner`,role:`status`,"aria-label":`Loading`,className:e(`size-4 animate-spin`,n),...i})}export{i as t};

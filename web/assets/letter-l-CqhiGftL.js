@@ -1,0 +1,1 @@
+import{t as e}from"./createLucideIcon-DBFH8c1Y.js";var t={name:`letter-l`,size:24,node:[[`path`,{d:`M6 4v15a1 1 0 001 1h11`,key:`zj9oda`}]]};t.node;var n=e(t);export{t as __iconData,n as default};

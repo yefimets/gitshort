@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./mouse-pointer-2-D39qKFCF.js";

@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./database-CkU2-htD.js";

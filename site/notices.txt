@@ -1,0 +1,30 @@
+GitShort: open-source notices
+
+GitShort puts these programs in your browser. Each keeps its own licence.
+
+unkernel (Linux for WebAssembly), version 0.3.0-261211-8c60aa6
+  Linux kernel parts: GPL-2.0-only. JavaScript SDK: MIT, Copyright (c) 2026 Pooya Parsa.
+  Source: the unkernel project's repository, tag v0.3.0-261211-8c60aa6 (https://unkernel.dev)
+
+Banda, commit f309b6f, with changes
+  Apache-2.0. Source: https://github.com/0x1oceanlabs/banda
+  Our changes: /_/patches/banda.patch
+  GitShort is not made or endorsed by the makers of Banda.
+
+Debian 13 (trixie) packages, arm64
+  Many licences, GPL, LGPL, MIT and BSD among them: see /usr/share/doc and https://www.debian.org/legal/licenses/
+  Source of every package and version: https://snapshot.debian.org
+
+Chromium headless shell 156.0.8078.4 (Chrome for Testing)
+  BSD-3-Clause and others. Source: https://chromium.googlesource.com/chromium/src
+
+Node.js 26.13.0
+  MIT and others. Source: https://github.com/nodejs/node
+
+Playwright Core
+  Apache-2.0. Source: https://github.com/microsoft/playwright
+
+wisp-js 0.5.4 (on the server)
+  LGPL-3.0-or-later. Source: https://github.com/MercuryWorkshop/wisp-js
+
+Claude Code and Codex are not part of GitShort. Your browser's Linux machine downloads them from Anthropic and OpenAI, under their terms.

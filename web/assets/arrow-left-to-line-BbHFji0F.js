@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./arrow-left-to-line-C3iRuwRZ.js";

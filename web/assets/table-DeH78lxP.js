@@ -1,0 +1,1 @@
+export{t as BLOCK_ROWS,n as Table,r as default}from"./table-BqU9OOiM.js";

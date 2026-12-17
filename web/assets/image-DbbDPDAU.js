@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./image-DjIh2WuF.js";

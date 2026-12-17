@@ -1,0 +1,175 @@
+// GitShort: gitshort.com/<owner>/<repo> opens a GitHub repository in Banda, on a Linux VM in the visitor's own tab.
+// This server hands out files and carries the VMs' internet; no repository, login or code of a visitor is on it.
+import http from "node:http"; import { createReadStream, readFileSync, statSync } from "node:fs"; import path from "node:path";
+import { isIPv6 } from "node:net";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { server as wisp, logging } from "@mercuryworkshop/wisp-js/server";
+
+const here = import.meta.dirname, env = process.env;
+const PORT = Number(env.PORT ?? 8767), LISTEN = env.LISTEN ?? "127.0.0.1";
+const ORIGIN = env.PUBLIC_ORIGIN ?? `http://127.0.0.1:${PORT}`; // Banda takes 127.0.0.1 as a local address, not "localhost"
+const HOST = new URL(ORIGIN).host, SECURE = ORIGIN.startsWith("https:");
+const CODE = env.ACCESS_CODE || ""; // when set, the IDE opens only with it
+const SECRET = env.SECRET || randomBytes(32).toString("hex");
+const GB = 1024 ** 3;
+const LIMIT = { sockets: Number(env.MAX_SOCKETS ?? 4), day: Number(env.GB_PER_DAY ?? 20) * GB, all: Number(env.GB_PER_DAY_ALL ?? 1000) * GB };
+
+// ---- what is served ---------------------------------------------------------------
+
+const read = (f) => readFileSync(path.join(here, f), "utf8");
+const FILES = {};
+for (const name of ["debian.erofs", "tools.tar.zst", "chromium.tar.zst", "banda-engine.tar.zst"])
+  FILES[name] = createHash("sha256").update(readFileSync(path.join(here, "files", name))).digest("hex").slice(0, 16);
+const json = (v) => JSON.stringify(v).replaceAll("<", "\\u003c");
+const escape = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// Banda's built page; its entry module waits for the VM (vm/host.js imports it).
+let entry;
+const IDE = read("web/index.html")
+  .replace(/<script type="module" crossorigin src="\.([^"]+)"><\/script>/, (_, src) => { entry = `/_/web${src}`; return `<link rel="modulepreload" href="${entry}">`; })
+  .replaceAll(/(href|src)="\.\//g, '$1="/_/web/')
+  .replace(/<link rel="manifest"[^>]*>/, "").replace(/<title>[^<]*<\/title>/, "<title>%TITLE%</title>")
+  .replace("</head>", () => `<link rel="icon" href="/_/site/icon.svg"><link rel="stylesheet" href="/_/site/boot.css"><script type="application/json" id="gitshort">%CONFIG%</script><script type="module" src="/_/vm/host.js"></script></head>`)
+  .replace("</body>", () => `${read("site/boot.html")}</body>`);
+if (!entry) throw new Error("web/index.html has no entry module");
+const HOME = read("site/index.html");
+
+// As Banda's engine serves its page (engine/src/page.rs), and the VM's own needs: its workers, its JIT, Debian's mirror.
+const policy = `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; frame-src 'self'; font-src 'self' data:; connect-src 'self' ${SECURE ? "wss" : "ws"}://${HOST} blob: data: https://mirror.unkernel.dev https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+const SAFE = {
+  "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp", "cross-origin-resource-policy": "same-origin",
+  "x-content-type-options": "nosniff", "referrer-policy": "strict-origin-when-cross-origin", ...(SECURE && { "strict-transport-security": "max-age=31536000" }),
+};
+const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json", ".woff2": "font/woff2", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".patch": "text/plain; charset=utf-8" };
+// No GitHub owner can be named "_", so these never hide a repository.
+const ROOTS = [["/_/unkernel/", "node_modules/unkernel/dist"], ["/_/vm/", "vm"], ["/_/web/", "web"], ["/_/site/", "site"], ["/_/patches/", "patches"]];
+
+// ---- who asks ------------------------------------------------------------------------
+
+/** The visitor's address, as the proxy in front says it: Cloudflare in a header of its own, others last in the list. An IPv6 one counts as its /64, which is one home's. */
+function addressOf(q) {
+  const told = env.BEHIND_PROXY === "cloudflare" ? q.headers["cf-connecting-ip"] : env.BEHIND_PROXY && (q.headers["x-forwarded-for"] ?? "").split(",").at(-1).trim();
+  const ip = told || q.socket.remoteAddress || "";
+  if (!isIPv6(ip) || ip.startsWith("::ffff:")) return ip;
+  const [left, right] = ip.split("::"), head = left.split(":").filter(Boolean), tail = (right ?? "").split(":").filter(Boolean);
+  const all = right === undefined ? head : [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill("0"), ...tail];
+  return `${all.slice(0, 4).map((x) => parseInt(x, 16).toString(16)).join(":")}::/64`;
+}
+const sign = (words) => createHmac("sha256", SECRET).update(words).digest("base64url");
+const same = (a, b) => { const [x, y] = [Buffer.from(a), Buffer.from(b)]; return x.length === y.length && timingSafeEqual(x, y); };
+// A pass to the VMs' internet is for one browser, by its cookie: its address may change between IPv4 and IPv6.
+const passOf = (who) => { const until = Math.floor(Date.now() / 1000) + 7 * 86400; return `${until}.${sign(`wisp ${until} ${who}`)}`; };
+const passed = (pass, who) => { const [until, mac = ""] = pass.split("."); return !!who && Number(until) * 1000 > Date.now() && same(mac, sign(`wisp ${until} ${who}`)); };
+const browserOf = (q) => /(?:^|; *)browser=([\w-]{22})(?:;|$)/.exec(q.headers.cookie ?? "")?.[1];
+const KEEP = `Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${SECURE ? "; Secure" : ""}`;
+const cookie = () => sign(`code ${CODE}`);
+const allowed = (q) => !CODE || (q.headers.cookie ?? "").split(/; */).some((c) => c.startsWith("code=") && same(c.slice(5), cookie()));
+const tries = new Map(); // failed codes an hour, by address
+setInterval(() => tries.clear(), 3600_000).unref();
+
+// ---- the pages --------------------------------------------------------------------------
+
+/** owner/repo of GitHub in a path, whole GitHub links too; none for what is no repository. */
+function repository(pathname) {
+  let p; try { p = decodeURIComponent(pathname).slice(1); } catch { return; }
+  const bare = p.replace(/^https?:\/+/, "").replace(/^(www\.)?github\.com\//, "");
+  const m = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([\w.-]{1,100}?)(?:\.git)?(?:\/(.*))?$/.exec(bare);
+  if (!m || /^\.+$/.test(m[2])) return;
+  const branch = /^tree\/([\w][\w./+-]{0,200}?)\/?$/.exec(m[3] ?? "")?.[1];
+  return { owner: m[1], repo: m[2], branch, at: `/${m[1]}/${m[2]}${branch ? `/tree/${branch}` : ""}` };
+}
+
+function page(r, status, body, more) {
+  r.writeHead(status, { ...SAFE, "content-type": TYPES[".html"], "content-security-policy": policy, "cache-control": "no-store, no-transform", ...more }).end(body);
+}
+const home = (q, r, status, more = {}) => page(r, status, HOME.replace("%CONFIG%", () => json({ code: !allowed(q), ...more })));
+
+const s = http.createServer((q, r) => {
+  const u = new URL(q.url, ORIGIN);
+  if (u.pathname === "/_/health") { r.writeHead(200).end("ok"); return; }
+  if (q.headers.host !== HOST) { r.writeHead(q.method === "GET" ? 308 : 403, { location: ORIGIN + q.url }).end(); return; }
+  if (q.method === "POST" && u.pathname === "/_/code") return void takeCode(q, r);
+  if (q.method !== "GET" && q.method !== "HEAD") { r.writeHead(405).end(); return; }
+  if (u.pathname === "/") return home(q, r, 200);
+  if (u.pathname === "/sw.js") return file(q, r, path.join(here, "vm/sw.js"), "no-cache");
+  if (u.pathname === "/robots.txt") { r.writeHead(200, { "content-type": TYPES[".txt"] }).end("User-agent: *\nAllow: /$\nDisallow: /\n"); return; }
+  if (u.pathname.startsWith("/_/")) return asset(q, r, u.pathname);
+  const at = repository(u.pathname);
+  if (!at) return home(q, r, 404, { lost: true });
+  if (at.at !== u.pathname) { r.writeHead(302, { location: at.at + u.search }).end(); return; }
+  if (!allowed(q)) return home(q, r, 200, { wants: at.at });
+  const who = browserOf(q) ?? randomBytes(16).toString("base64url");
+  const config = { owner: at.owner, repo: at.repo, branch: at.branch, files: FILES, page: entry, wisp: `/_/wisp/${passOf(who)}/` };
+  page(r, 200, IDE.replace("%TITLE%", () => `${escape(`${at.owner}/${at.repo}`)} · GitShort`).replace("%CONFIG%", () => json(config)), { "set-cookie": `browser=${who}; ${KEEP}` });
+});
+
+async function takeCode(q, r) {
+  const ip = addressOf(q);
+  if ((tries.get(ip) ?? 0) >= 20) { r.writeHead(429).end(); return; }
+  let body = ""; for await (const c of q) { body += c; if (body.length > 1000) return void r.writeHead(413).end(); }
+  if (q.headers.origin !== ORIGIN || !CODE || !same(body, CODE)) { tries.set(ip, (tries.get(ip) ?? 0) + 1); r.writeHead(403).end(); return; }
+  r.writeHead(204, { "set-cookie": `code=${cookie()}; ${KEEP}` }).end();
+}
+
+function asset(q, r, pathname) {
+  const m = /^\/_\/files\/([0-9a-f]{16})\/([\w.-]+)$/.exec(pathname);
+  if (m) return FILES[m[2]] === m[1] ? file(q, r, path.join(here, "files", m[2]), "public, max-age=31536000, immutable") : lost(r);
+  const root = ROOTS.find(([p]) => pathname.startsWith(p));
+  if (!root) return lost(r);
+  const dir = path.join(here, root[1]);
+  let f; try { f = path.join(dir, path.normalize("/" + decodeURIComponent(pathname.slice(root[0].length)))); } catch { return lost(r); }
+  if (!f.startsWith(dir + path.sep)) return lost(r);
+  file(q, r, f, pathname.startsWith("/_/web/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
+}
+const lost = (r) => void r.writeHead(404, SAFE).end("not found");
+
+function file(q, r, f, cache) {
+  let st; try { st = statSync(f); } catch {}
+  if (!st?.isFile()) return lost(r);
+  const head = { ...SAFE, "content-type": TYPES[path.extname(f)] ?? "application/octet-stream", "accept-ranges": "bytes", etag: `"${st.size}-${Math.floor(st.mtimeMs)}"`, "cache-control": cache };
+  const m = /^bytes=(\d+)-(\d*)$/.exec(q.headers.range ?? "");
+  if (!m && q.headers["if-none-match"]?.replace(/^W\//, "") === head.etag) { r.writeHead(304, head).end(); return; }
+  let start = 0, end = st.size - 1, status = 200;
+  if (m) {
+    start = Number(m[1]); end = Math.min(m[2] ? Number(m[2]) : end, end); status = 206;
+    if (start > end) { r.writeHead(416, { ...SAFE, "content-range": `bytes */${st.size}` }).end(); return; }
+    head["content-range"] = `bytes ${start}-${end}/${st.size}`;
+  }
+  r.writeHead(status, { ...head, "content-length": end - start + 1 });
+  if (q.method === "HEAD" || !st.size) r.end(); else createReadStream(f, { start, end }).on("error", () => r.destroy()).pipe(r);
+}
+
+// ---- the VMs' internet ---------------------------------------------------------------------
+
+// The web only (80, 443): never this server's own network, and no mail, ssh or UDP.
+Object.assign(wisp.options, { port_whitelist: [80, 443], allow_loopback_ips: false, allow_private_ips: false, allow_udp_streams: false, dns_result_order: "ipv4first", stream_limit_total: 512, parse_real_ip: false });
+logging.set_level(logging.ERROR);
+const used = new Map(); // by address: { sockets, bytes } of today
+let all = 0;
+setInterval(() => { for (const [ip, one] of used) if (one.sockets) one.bytes = 0; else used.delete(ip); all = 0; }, 86400_000).unref();
+
+s.on("upgrade", (q, sock, head) => {
+  const ip = addressOf(q), pass = /^\/_\/wisp\/([\w.-]+)\/$/.exec(q.url)?.[1];
+  const refuse = (words) => sock.end(`HTTP/1.1 ${words}\r\nConnection: close\r\n\r\n`);
+  sock.on("error", () => sock.destroy());
+  if (!pass || q.headers.host !== HOST || q.headers.origin !== ORIGIN || !passed(pass, browserOf(q)) || !allowed(q)) return refuse("403 Forbidden");
+  const mine = used.get(ip) ?? { sockets: 0, bytes: 0 };
+  used.set(ip, mine);
+  if (mine.sockets >= LIMIT.sockets || mine.bytes > LIMIT.day || all > LIMIT.all) return refuse("429 Too Many Requests");
+  mine.sockets++;
+  let seen = 0, total = 0;
+  const count = () => {
+    const now = sock.bytesRead + sock.bytesWritten, more = now - seen;
+    seen = now; total += more; mine.bytes += more; all += more;
+    if (mine.bytes > LIMIT.day || all > LIMIT.all) sock.destroy();
+  };
+  const timer = setInterval(count, 5000);
+  sock.on("close", () => { clearInterval(timer); count(); mine.sockets--; console.log(`${new Date().toISOString()} vm ${ip} ${(total / 1e6).toFixed(1)} MB`); });
+  q.url = "/"; wisp.routeRequest(q, sock, head);
+});
+
+s.on("error", (e) => { console.error(e.message); process.exit(1); });
+// One visitor's broken connection must not end everyone's.
+process.on("uncaughtException", (e) => console.error("uncaught", e)); process.on("unhandledRejection", (e) => console.error("unhandled", e));
+process.on("SIGTERM", () => process.exit(0));
+s.listen(PORT, LISTEN, () => console.log(`GitShort: ${ORIGIN}/`));

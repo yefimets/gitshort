@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./box-DCsnxmr0.js";

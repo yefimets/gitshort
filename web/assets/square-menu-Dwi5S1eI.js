@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./square-menu-B2N06_3O.js";

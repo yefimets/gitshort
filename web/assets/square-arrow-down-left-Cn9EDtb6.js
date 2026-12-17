@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./square-arrow-down-left-C_UrHTrV.js";

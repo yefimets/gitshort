@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./corner-up-right-Fn3jC68m.js";

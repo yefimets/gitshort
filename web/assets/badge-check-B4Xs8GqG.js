@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./badge-check-B9WR2lRc.js";

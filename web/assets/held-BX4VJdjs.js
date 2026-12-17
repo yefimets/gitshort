@@ -1,0 +1,1 @@
+import{r as e}from"./rolldown-runtime-XKyaHtl9.js";import{t}from"./react-DlmbjZJV.js";var n=e(t(),1);function r(e,t){let r=`${t.path}\0${t.modified}`,[i,a]=(0,n.useState)(),[o,s]=(0,n.useState)(null);e&&i?.version!==r&&a({version:r,url:e});let c=e===null?null:i?.version===r?i.url:void 0;return{url:c&&c===o?null:c,broke:()=>s(c??null)}}export{r as t};

@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./git-commit-horizontal-C7XPIxt2.js";

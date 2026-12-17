@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./settings-2-DT32-h7b.js";

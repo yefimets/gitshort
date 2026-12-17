@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./rows-2-Ds5tiXiF.js";

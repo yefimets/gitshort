@@ -1,0 +1,23 @@
+# GitShort on the server: no port of its own, reached by the Caddy that has 80 and 443 (Caddyfile.part).
+name: gitshort
+services:
+  gitshort:
+    image: node:24-alpine
+    container_name: gitshort
+    command: ["node", "/app/server.mjs"]
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    cpus: 4
+    pids_limit: 256
+    restart: unless-stopped
+    env_file: .env
+    environment: { LISTEN: 0.0.0.0, PORT: "8080", PUBLIC_ORIGIN: "https://gitshort.com", BEHIND_PROXY: "1", NODE_ENV: production }
+    volumes: ["..:/app:ro"]
+    networks: [web]
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/_/health"], interval: 30s }
+networks:
+  web: { external: true, name: "${CADDY_NETWORK:-caddy}" } # the Docker network the server's Caddy is on

@@ -1,0 +1,8 @@
+gitshort.com {
+	encode zstd gzip
+	reverse_proxy gitshort:8080
+}
+
+www.gitshort.com {
+	redir https://gitshort.com{uri} permanent
+}

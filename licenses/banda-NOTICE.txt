@@ -1,0 +1,35 @@
+Banda
+Copyright 2026 The Banda Authors
+
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+Banda includes code from others, under their own licenses:
+
+- T3 Code's terminal adapter, in client/ghostty/src/t3: MIT,
+  client/ghostty/LICENSE-T3. Copyright (c) 2026 T3 Tools Inc.
+- Ghostty's libghostty-vt, built to WebAssembly in client/ghostty/src/t3/vendor,
+  and its key header in client/ghostty/native: MIT,
+  client/ghostty/native/LICENSE-GHOSTTY. Copyright (c) 2024 Mitchell
+  Hashimoto, Ghostty contributors.
+- Symbols Nerd Font Mono, in client/ghostty/src/t3/fonts: MIT,
+  client/ghostty/src/t3/fonts/LICENSE. Copyright (c) 2014 Ryan L McIntyre.
+
+client/ghostty/README.md says where each came from, at which commit.
+
+- The drawings of Claude's spark and OpenAI's knot, T3 Code's, and of Codex's
+  mark, LobeHub's, in client/ui/src/components/emblem.tsx: MIT,
+  client/ui/src/components/LICENSE-EMBLEMS. Copyright (c) 2026 T3 Tools Inc.;
+  Copyright (c) 2023 LobeHub. The marks are their owners'.
+- LiteLLM's model price data, in platform/harnesses/engine/src/usage/prices.json:
+  MIT, platform/harnesses/engine/src/usage/LICENSE-LITELLM.
+  Copyright (c) 2023 Berri AI. The snapshot records its source and commit.
+- Omarchy's themes' colours, the test fixtures in
+  platform/theme/tests/fixtures/omarchy, which Banda does not ship: MIT,
+  platform/theme/tests/fixtures/omarchy/LICENSE-OMARCHY. Copyright (c) David
+  Heinemeier Hansson. Its README says which release they are from.
+- The mock kit in docs/design/kit, which Banda does not ship: Inter and
+  JetBrains Mono in its fonts/, OFL-1.1, fonts/LICENSE-Inter.txt and
+  fonts/LICENSE-JetBrainsMono.txt, Copyright 2016 The Inter Project Authors,
+  Copyright 2020 The JetBrains Mono Project Authors; lucide's icons in
+  icons.js, ISC, LICENSE-LUCIDE, Copyright (c) 2026 Lucide Icons and
+  Contributors; and the Harnesses' emblems of emblem.tsx, as above.

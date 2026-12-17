@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./message-square-CgrX3G9m.js";

@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./file-up-LuTmeAr5.js";

@@ -1,0 +1,1 @@
+export{n as __iconData,t as default}from"./folder-D1U15mRD.js";
