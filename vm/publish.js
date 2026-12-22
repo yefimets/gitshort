@@ -1,17 +1,7 @@
 // The Publish button. Puts the Person's changes on a branch of their own GitHub repository: their fork, or the
-// repository itself when it is theirs. Signing in is asked here and nowhere else. Git in the VM writes the push, this
+// repository itself when it is theirs. Git in the VM writes the push, this
 // page carries it, and the server adds the sign-in, so no key to GitHub is ever in the VM, next to the repository's code.
-
-const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter((k) => k != null)); return e; };
-const plain = (message, act) => Object.assign(new Error(message), { act });
-
-async function call(path, init) {
-  const res = await fetch(`/_/github/${path}`, init);
-  if (res.ok) return res;
-  const { error } = await res.json().catch(() => ({}));
-  throw Object.assign(new Error(error ?? "GitShort's server did not answer. Try again."), { status: res.status });
-}
-const post = (path, body) => call(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
+import { call, el, link, plain, popover, post, session, signIn as sign, title, words } from "/_/vm/github.js";
 
 /** Files that are seldom meant for others; not ticked unless the Person does it. */
 const PRIVATE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|\.npmrc|\.netrc|id_(rsa|ed25519|ecdsa)|credentials(\.json)?|[^/]*\.(pem|key|p12|pfx|sqlite3?|db|log))$/i;
@@ -20,7 +10,8 @@ const BUILT = /(^|\/)(target|dist|build)\//;
 const INSTALLED = ["node_modules", ".venv", "venv", "__pycache__", ".next", ".cache"].map((d) => `-x ${d}/`).join(" ");
 const usual = ({ path, how }) => how !== "new" || !(PRIVATE.test(path) || BUILT.test(path));
 
-export function publishing({ vm, dir, owner, repo, branch, note }) {
+/** Answers the button; `done` hears of each push that went through. */
+export function publishing({ vm, dir, owner, repo, branch, note, done }) {
   const git = async (script, env = {}, input) => {
     // The repository's hooks do not run: they are its code, and this is the Person's button.
     const r = await vm.exec("bash", ["-c", `set -e; cd "$DIR"; git() { command git -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"; }\n${script}`], { timeout: 600_000, input, env: { DIR: dir, GIT_TERMINAL_PROMPT: "0", ...env } });
@@ -83,7 +74,7 @@ git diff --cached --quiet || git commit -q --no-verify -m "$MESSAGE"`, {
     note(`[publish] ${words.trim()}`);
     if (failed) throw failed;
     if (end.code === 0) return;
-    if (/without `?workflow`? scope/i.test(words)) throw plain("These changes touch GitHub Actions workflows, which need one more permission from you.", { name: "Allow it on GitHub", run: () => signIn(true) });
+    if (/without `?workflow`? scope/i.test(words)) throw plain("These changes touch GitHub Actions workflows, which need one more permission from you.", { name: "Allow it on GitHub", run: () => signIn("workflow") });
     if (/fetch first|non-fast-forward/.test(words)) throw plain(`"${name}" on GitHub has changes that are not on this machine. Choose another branch name.`);
     const why = words.split("\n").filter((l) => /^remote: *\S|!|^error:|^fatal:/.test(l)).map((l) => l.replace(/^remote: */, "").trim()).slice(0, 6).join("\n");
     throw plain(`GitHub did not take the push.\n${why}`);
@@ -116,38 +107,25 @@ git config "branch.$NAME.remote" $R; git config "branch.$NAME.merge" "refs/heads
 
   // ---- the window's corner -----------------------------------------------------------------
 
-  let me, busy = false, wants = false; // wants: GitHub was chosen, so the form follows the sign-in
-  const button = el("button", { id: "pub-button", type: "button", textContent: "Publish" });
-  const panel = el("div", { id: "pub", hidden: true });
-  button.setAttribute("aria-expanded", "false"); button.setAttribute("aria-controls", "pub");
-  panel.setAttribute("role", "dialog"); panel.setAttribute("aria-label", "Publish");
-  const show = (...kids) => panel.replaceChildren(...kids.filter(Boolean));
-  const title = (text) => el("h2", { textContent: text });
-  const words = (text, cls = "") => el("p", { textContent: text, className: cls });
-  const link = (text, href, cls = "") => el("a", { textContent: text, href, target: "_blank", rel: "noopener", className: cls });
-
-  function signIn(workflow) {
-    wants = true;
-    // A window of its own: leaving this page would stop the VM.
-    const w = window.open(`/_/github/login${workflow ? "?workflow" : ""}`, "_blank", "popup,width=620,height=760");
-    show(title("Sign in with GitHub"), words(w ? "Finish in the GitHub window. This continues by itself." : "Your browser blocked the GitHub window. Allow pop-ups for this site, then try again."),
-      el("div", { className: "acts" }, el("button", { type: "button", textContent: w ? "Open it again" : "Try again", onclick: () => signIn(workflow) })));
-  }
+  let busy = false;
+  const button = el("button", { id: "pub-button", textContent: "Publish" });
+  const { show, open } = popover(button, "pub", "Publish", async () => { if (!busy) menu(); });
+  const signIn = (needs) => sign(show, () => void form(), needs);
 
   function menu() {
-    wants = false;
-    const mine = me?.login?.toLowerCase() === owner.toLowerCase();
+    session.then = undefined;
+    const { me } = session, mine = me?.login?.toLowerCase() === owner.toLowerCase();
     show(title("Publish"), el("button", { type: "button", className: "way", onclick: () => (me?.login ? void form() : signIn()) },
       el("b", { textContent: "Publish to GitHub" }),
       el("small", { textContent: me?.login ? `To a branch of ${mine ? "your repository" : "your fork"}, as ${me.login}` : "Sign in, and your changes go to your own fork" })));
   }
 
   async function form() {
-    wants = false;
+    const { me } = session;
     show(title("Publish to GitHub"), words("Looking at your changes…"));
     let seen; try { seen = await look(); } catch (error) { return oops(error); }
     const { files, ahead, name, base } = seen, mine = me.login.toLowerCase() === owner.toLowerCase();
-    const head = el("div", { className: "who" }, el("span", { textContent: `Signed in as ${me.login}` }), el("button", { type: "button", className: "quiet", textContent: "Sign out", onclick: async () => { await call("logout", { method: "POST" }).catch(() => {}); me = {}; menu(); } }));
+    const head = el("div", { className: "who" }, el("span", { textContent: `Signed in as ${me.login}` }), el("button", { type: "button", className: "quiet", textContent: "Sign out", onclick: async () => { await session.out(); menu(); } }));
     if (!files.length && !ahead) return show(title("Publish to GitHub"), words("There is nothing to publish yet. Change something first, or ask your agent to."), head);
     const branchBox = el("input", { value: name, required: true, spellcheck: false, autocomplete: "off", maxLength: 200 });
     const message = el("input", { value: `Update ${repo}`, required: true, maxLength: 500 });
@@ -176,7 +154,7 @@ git config "branch.$NAME.remote" $R; git config "branch.$NAME.merge" "refs/heads
     try {
       const to = await post("target", { owner, repo });
       step.textContent = "Saving your changes…";
-      await commit(me, name, message, paths);
+      await commit(session.me, name, message, paths);
       step.textContent = `Sending them to ${to.owner}/${to.repo}…`;
       await push(to, name);
       await remember(to, name).catch((error) => note(`[publish] ${error.message}`));
@@ -184,31 +162,17 @@ git config "branch.$NAME.remote" $R; git config "branch.$NAME.merge" "refs/heads
       const compare = to.fork ? `https://github.com/${owner}/${repo}/compare/${from}...${to.owner}:${to.repo}:${at}?expand=1` : `https://github.com/${owner}/${repo}/compare/${from}...${at}?expand=1`;
       show(title("Published"), words(`Your changes are on the branch "${name}" of ${to.owner}/${to.repo}.`),
         el("div", { className: "acts" }, link("Open on GitHub", `https://github.com/${to.owner}/${to.repo}/tree/${at}`, "main"), name !== base || to.fork ? link("Propose them (pull request)", compare) : null));
-      open(true);
+      open(true); done();
     } catch (error) { oops(error); open(true); }
     finally { busy = false; delete button.dataset.busy; }
   }
 
   function oops(error) {
     note(`[publish] ${error.message}`);
-    if (error.status === 401) me = {};
-    const act = error.act ?? (error.status === 401 ? { name: "Sign in with GitHub", run: () => signIn() } : { name: "Back", run: () => (me?.login ? void form() : menu()) });
+    if (error.status === 401) { session.me = {}; session.tell(); }
+    const act = error.act ?? (error.status === 401 ? { name: "Sign in with GitHub", run: () => signIn() } : { name: "Back", run: () => (session.me.login ? void form() : menu()) });
     const p = words(error.message, "wrong"); p.setAttribute("role", "alert");
     show(title("Not published"), p, el("div", { className: "acts" }, el("button", { type: "button", textContent: act.name, onclick: act.run })));
   }
-
-  const who = async () => { me = await call("me").then((r) => r.json()).catch(() => me ?? {}); };
-  function open(yes) { panel.hidden = !yes; button.setAttribute("aria-expanded", String(yes)); }
-  button.onclick = async () => {
-    if (!panel.hidden) return open(false);
-    if (!busy) { await who(); menu(); }
-    open(true);
-    panel.querySelector("button")?.focus();
-  };
-  new BroadcastChannel("gitshort-github").onmessage = async () => { await who(); if (wants && me.login) void form(); };
-  document.addEventListener("pointerdown", (event) => { if (!panel.hidden && !panel.contains(event.target) && event.target !== button) open(false); }, true);
-  // The window's own shortcuts do not take what is typed here.
-  for (const type of ["keydown", "keyup", "keypress"]) panel.addEventListener(type, (event) => { event.stopPropagation(); if (type === "keydown" && event.key === "Escape") { open(false); button.focus(); } });
-  document.body.append(button, panel);
-  document.documentElement.dataset.publish = "";
+  return button;
 }

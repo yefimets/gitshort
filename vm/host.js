@@ -3,7 +3,7 @@
 // socket (/ws) and its files (/b, /p, /u) go into the VM; nothing of it runs elsewhere.
 import { checkSupport, createKernel } from "/_/unkernel/web.mjs";
 import { websocketOver } from "/_/vm/ws.js";
-import { publishing } from "/_/vm/publish.js";
+import { corner } from "/_/vm/corner.js";
 
 const $ = (id) => document.getElementById(id);
 const { owner, repo, branch, publish, files, page: PAGE, wisp } = JSON.parse($("gitshort").textContent);
@@ -136,10 +136,10 @@ async function chromium() {
 
 // ---- the repository ------------------------------------------------------------------------
 
-/** What GitHub says of the repository, asked by this browser; none where it does not answer. */
+/** What GitHub says of the repository, asked by this browser; none where it does not answer, or the repository is not public:
+ * then it opens still where it was cloned before, and clone() says so where it was not. */
 async function about() {
   const res = await fetch(`https://api.github.com/repos/${NAME}`, { signal: AbortSignal.timeout(8000) }).catch(() => undefined);
-  if (res?.status === 404) return { gone: true };
   return res?.ok ? await res.json() : undefined;
 }
 const GONE = `GitHub has no public repository ${NAME}. Check the name; private repositories do not open here yet.`;
@@ -375,7 +375,6 @@ async function start() {
   };
   $("vm-name").textContent = NAME;
   const known = about().then((it) => {
-    if (it?.gone) throw plain(GONE);
     if (it?.description) $("vm-about").textContent = it.description.slice(0, 140);
   });
   known.catch(() => {});
@@ -402,7 +401,7 @@ async function start() {
   });
   $("vm-boot").hidden = true;
   mark("window");
-  if (publish) publishing({ vm: H.vm, dir, owner, repo, branch, note });
+  if (publish) corner({ vm: H.vm, dir, owner, repo, branch, note });
   behind.draw?.();
   await show(project);
   await H.browser;

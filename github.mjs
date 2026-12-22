@@ -1,9 +1,10 @@
-// Publishing to GitHub: signs a visitor in, makes their fork, and relays the push that git in their VM wrote.
+// GitHub for the IDE's corner: signs a visitor in, makes their fork, relays the push that git in their VM wrote, and
+// asks GitHub's API who has access to a repository, what is new in it, and to change who sees it.
 // The sign-in is a cookie only this server can read (sealed with SECRET): it is not stored here, and neither the page nor the VM ever has it.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { Readable } from "node:stream";
 
-const NAME = /^(?!\.+$)[\w.-]{1,100}$/, OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const NAME = /^(?!\.+$)[\w.-]{1,100}$/, OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/, LOGIN = /^[A-Za-z0-9][\w-]{0,38}$/;
 const MAX_PUSH = 100 * 1024 ** 2;
 
 /** `web` and `api` are GitHub's own addresses; tests put their own there. */
@@ -23,7 +24,7 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
   const read = (q, name) => { const m = new RegExp(`(?:^|; *)${name}=([\\w-]+)`).exec(q.headers.cookie ?? ""); return m ? open(m[1]) : undefined; };
   const cookie = (name, value, age) => `${name}=${value}; Path=/_/github/; Max-Age=${age}; HttpOnly; SameSite=Lax${origin.startsWith("https:") ? "; Secure" : ""}`;
   const answer = (r, status, body, more) => r.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", ...more }).end(JSON.stringify(body));
-  const wrong = (status, error, more) => Object.assign(new Error(error), { status, more });
+  const wrong = (status, error, more, needs) => Object.assign(new Error(error), { status, more, needs });
 
   async function ask(token, path, init = {}) {
     const res = await fetch(`${api}${path}`, { ...init, signal: AbortSignal.timeout(20_000), headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "GitShort", authorization: `Bearer ${token}`, ...(init.body && { "content-type": "application/json" }) } });
@@ -36,8 +37,10 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
 
   function login(q, r, u) {
     const state = randomBytes(24).toString("base64url"), verifier = randomBytes(32).toString("base64url");
-    // Changes to a repository's Actions need a permission of their own, asked only when a push had them.
-    const scope = u.searchParams.has("workflow") ? "public_repo workflow" : "public_repo";
+    // Private repositories, and changes to a repository's Actions, need permissions of their own, asked only when they
+    // are used. What was given before is asked again with them, as the new sign-in replaces the old one.
+    const has = read(q, "github")?.scopes ?? [], also = (name) => has.includes(name) || u.searchParams.has(name);
+    const scope = [...(also("repo") ? ["repo"] : ["public_repo", "repo:invite"]), ...(also("workflow") ? ["workflow"] : [])].join(" ");
     const to = new URLSearchParams({ client_id: id, redirect_uri: `${origin}/_/github/callback`, scope, state, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256" });
     r.writeHead(302, { location: `${web}/login/oauth/authorize?${to}`, "cache-control": "no-store", "set-cookie": cookie("github-state", close({ state, verifier, until: Date.now() + 600_000 }), 600) }).end();
   }
@@ -49,11 +52,11 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
     const code = u.searchParams.get("code");
     if (!code) return end(200, "You did not sign in. You can close this window.");
     const res = await fetch(`${web}/login/oauth/access_token`, { method: "POST", signal: AbortSignal.timeout(20_000), headers: { accept: "application/json", "content-type": "application/json", "user-agent": "GitShort" }, body: JSON.stringify({ client_id: id, client_secret: secret, code, redirect_uri: `${origin}/_/github/callback`, code_verifier: asked.verifier }) });
-    const { access_token: token } = await res.json().catch(() => ({}));
+    const { access_token: token, scope } = await res.json().catch(() => ({}));
     if (!token) return end(502, "GitHub did not finish the sign-in. Close this window and try again.");
     const { status, body } = await ask(token, "/user");
     if (status !== 200) return end(502, "GitHub did not say who you are. Close this window and try again.");
-    end(200, "You are signed in. You can close this window.", [cookie("github", close({ token, login: body.login, id: body.id }), 30 * 86400)]);
+    end(200, "You are signed in. You can close this window.", [cookie("github", close({ token, login: body.login, id: body.id, scopes: (scope ?? "").split(/[ ,]+/).filter(Boolean) }), 30 * 86400)]);
   }
 
   async function logout(q, r) {
@@ -61,6 +64,108 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
     // The permission ends at GitHub too, not only here.
     if (who) await fetch(`${api}/applications/${id}/token`, { method: "DELETE", signal: AbortSignal.timeout(8000), headers: { accept: "application/vnd.github+json", "user-agent": "GitShort", "content-type": "application/json", authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}` }, body: JSON.stringify({ access_token: who.token }) }).catch(() => {});
     answer(r, 200, {}, { "set-cookie": cookie("github", "", 0) });
+  }
+
+  // ---- who has access, and what is new ----
+
+  const place = (owner, repo) => { if (!OWNER.test(owner) || !NAME.test(repo)) throw wrong(400, "That is not a repository."); return `/repos/${owner}/${repo}`; };
+  /** What GitHub answers; none when it does not let this visitor see it. */
+  const get = async (who, path) => { const a = await ask(who.token, path).catch((error) => { if (error.status === 401) throw error; }); return a?.status === 200 ? a.body : undefined; };
+  const face = (user) => ({ login: user?.login, avatar: user?.avatar_url });
+  const told = (a, what) => wrong(a.status === 404 || a.status === 403 ? 403 : 502, `GitHub did not ${what}: ${a.body.errors?.[0]?.message ?? a.body.message ?? a.status}`);
+
+  /** The repository opened, and the one that is this visitor's to share: the same when they can push to it, else their fork, if there is one. */
+  async function homes(who, owner, repo) {
+    const same = owner.toLowerCase() === who.login.toLowerCase();
+    const [opened, fork] = await Promise.all([get(who, place(owner, repo)), same ? undefined : get(who, place(who.login, repo))]);
+    const full = `${owner}/${repo}`.toLowerCase();
+    const theirs = fork?.fork && [fork.parent, fork.source].some((r) => r?.full_name?.toLowerCase() === full) ? fork : undefined;
+    return { opened, mine: opened?.permissions?.push ? opened : theirs };
+  }
+
+  async function access(q, r, u) {
+    const who = me(q), owner = u.searchParams.get("owner") ?? "", repo = u.searchParams.get("repo") ?? "";
+    place(owner, repo);
+    const { opened, mine } = await homes(who, owner, repo);
+    // GitHub says "not found" of a private repository too, when the sign-in is for public ones only.
+    if (!opened && !mine) throw wrong(404, `GitHub does not show you ${owner}/${repo}. If it is private, GitShort needs your permission for private repositories.`, undefined, who.scopes?.includes("repo") ? undefined : "repo");
+    if (!mine) return answer(r, 200, {});
+    const at = place(mine.owner.login, mine.name), admin = !!mine.permissions?.admin;
+    const [people, invited] = await Promise.all([get(who, `${at}/collaborators?affiliation=direct&per_page=100`), admin ? get(who, `${at}/invitations?per_page=100`) : []]);
+    answer(r, 200, {
+      owner: mine.owner.login, repo: mine.name, private: mine.private, admin, org: mine.owner.type === "Organization", copy: mine !== opened, fork: mine.fork,
+      people: (people ?? []).map((p) => ({ ...face(p), role: p.role_name })),
+      invited: (invited ?? []).filter((i) => i.invitee).map((i) => ({ ...face(i.invitee), id: i.id, role: i.permissions })),
+    });
+  }
+
+  async function invite(q, r) {
+    const who = me(q), { owner, repo, login: name, role } = await small(q), at = place(owner, repo);
+    if (!LOGIN.test(name)) throw wrong(400, "Write a GitHub username, such as octocat.");
+    if (role !== undefined && !["pull", "push"].includes(role)) throw wrong(400, "That is not a role.");
+    if ((await ask(who.token, `/users/${name}`)).status === 404) throw wrong(404, `GitHub has no user "${name}".`);
+    // GitHub takes a role only for an organization's repository; elsewhere everyone invited can edit.
+    const a = await ask(who.token, `${at}/collaborators/${name}`, { method: "PUT", body: JSON.stringify(role ? { permission: role } : {}) });
+    if (a.status !== 201 && a.status !== 204) throw told(a, `invite ${name}`);
+    answer(r, 200, { waits: a.status === 201 });
+  }
+
+  async function remove(q, r) {
+    const who = me(q), { owner, repo, login: name, invitation } = await small(q), at = place(owner, repo);
+    if (invitation === undefined ? !LOGIN.test(name) : !Number.isSafeInteger(invitation)) throw wrong(400, "That is nobody.");
+    const a = await ask(who.token, invitation === undefined ? `${at}/collaborators/${name}` : `${at}/invitations/${invitation}`, { method: "DELETE" });
+    if (a.status !== 204) throw told(a, "remove them");
+    answer(r, 200, {});
+  }
+
+  async function visibility(q, r) {
+    const who = me(q), { owner, repo, private: hidden } = await small(q), at = place(owner, repo);
+    if (typeof hidden !== "boolean") throw wrong(400, "Public or private?");
+    // Without it the visitor could make their repository private and then not reach it from here.
+    if (!who.scopes?.includes("repo")) throw wrong(403, "GitShort needs your permission for private repositories first.", undefined, "repo");
+    const a = await ask(who.token, at, { method: "PATCH", body: JSON.stringify({ private: hidden }) });
+    if (a.status !== 200 || a.body.private !== hidden) throw told(a, `make it ${hidden ? "private" : "public"}`);
+    answer(r, 200, {});
+  }
+
+  /** An invitation to someone else's repository, taken or not. */
+  async function reply(q, r) {
+    const who = me(q), { invitation, yes } = await small(q);
+    if (!Number.isSafeInteger(invitation)) throw wrong(400, "That is not an invitation.");
+    const a = await ask(who.token, `/user/repository_invitations/${invitation}`, { method: yes === true ? "PATCH" : "DELETE" });
+    if (a.status !== 204) throw told(a, "take your answer");
+    answer(r, 200, {});
+  }
+
+  /** What waits for this visitor, and the last commits of others: on the main branch and on those pushed to last. */
+  async function updates(q, r, u) {
+    const who = me(q), owner = u.searchParams.get("owner") ?? "", repo = u.searchParams.get("repo") ?? "";
+    place(owner, repo);
+    const my = (user) => user?.login?.toLowerCase() === who.login.toLowerCase();
+    const [{ opened, mine }, invited] = await Promise.all([homes(who, owner, repo), get(who, "/user/repository_invitations?per_page=20")]);
+    const needs = (invited ?? []).filter((i) => !i.expired).map((i) => ({ kind: "invite", id: i.id, ...face(i.inviter), text: i.repository.full_name, url: i.html_url, at: i.created_at }));
+    const commits = new Map();
+    await Promise.all([...new Set([opened, mine])].filter(Boolean).map(async (it) => {
+      const at = place(it.owner.login, it.name);
+      const [pulls, assigned, pushes] = await Promise.all([get(who, `${at}/pulls?state=open&sort=updated&direction=desc&per_page=50`), get(who, `${at}/issues?state=open&assignee=${who.login}&per_page=20`), get(who, `${at}/activity?per_page=50`)]);
+      const seen = new Set();
+      const need = (kind, p) => { if (seen.has(p.number)) return; seen.add(p.number); needs.push({ kind, ...face(p.user), text: p.title, url: p.html_url, at: p.updated_at }); };
+      for (const p of pulls ?? []) if (!my(p.user) && (p.requested_reviewers ?? []).some(my)) need("review", p);
+      for (const p of assigned ?? []) need("assigned", p);
+      // Whoever can merge is who a pull request waits for.
+      if (it.permissions?.push) for (const p of pulls ?? []) if (!my(p.user) && !p.draft && p.user?.type !== "Bot") need("merge", p);
+      const branches = new Set([it.default_branch]);
+      for (const p of pushes ?? []) if (branches.size < 5 && !my(p.actor) && p.activity_type !== "branch_deletion" && p.ref?.startsWith("refs/heads/")) branches.add(p.ref.slice(11));
+      await Promise.all([...branches].map(async (branch) => {
+        for (const c of (await get(who, `${at}/commits?sha=${encodeURIComponent(branch)}&per_page=20`)) ?? []) {
+          // Commits made in the VM may have no GitHub account on them, only this visitor's address.
+          if (my(c.author) || c.commit.author?.email === `${who.id}+${who.login}@users.noreply.github.com`) continue;
+          if (!commits.has(c.sha) || branch === it.default_branch) commits.set(c.sha, { login: c.author?.login ?? c.commit.author?.name, avatar: c.author?.avatar_url, text: c.commit.message.split("\n")[0].slice(0, 200), url: c.html_url, at: c.commit.committer?.date, branch });
+        }
+      }));
+    }));
+    const newest = (a, b) => (a.at < b.at ? 1 : -1);
+    answer(r, 200, { needs: needs.sort(newest).slice(0, 20), commits: [...commits.values()].sort(newest).slice(0, 15) });
   }
 
   /** Where this visitor's changes go: the repository itself when it is theirs, else their fork, made when there is none. */
@@ -104,6 +209,8 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
   const ROUTES = {
     "GET /_/github/login": login, "GET /_/github/callback": callback, "POST /_/github/logout": logout,
     "GET /_/github/me": (q, r) => { const who = read(q, "github"); answer(r, 200, who ? { login: who.login, id: who.id } : {}); },
+    "GET /_/github/access": access, "GET /_/github/updates": updates,
+    "POST /_/github/invite": invite, "POST /_/github/remove": remove, "POST /_/github/visibility": visibility, "POST /_/github/reply": reply,
     "POST /_/github/target": target, "GET /_/github/push": relay, "POST /_/github/push": relay,
   };
   return async (q, r, u) => {
@@ -115,7 +222,7 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
     catch (error) {
       if (!error.status) console.error("github", error.message);
       if (r.headersSent) return void r.destroy();
-      answer(r, error.status ?? 502, { error: error.status ? error.message : "GitHub did not answer. Try again." }, error.more);
+      answer(r, error.status ?? 502, { error: error.status ? error.message : "GitHub did not answer. Try again.", needs: error.needs }, error.more);
     }
   };
 }

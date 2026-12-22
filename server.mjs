@@ -39,7 +39,7 @@ const HOME = read("site/index.html");
 const SIGNED = `<!doctype html><html lang="en"><meta charset="utf-8"><title>GitHub · GitShort</title><link rel="stylesheet" href="/_/site/home.css"><script type="module" src="/_/site/signed-in.js"></script><body><main><p class="lead">%WORDS%</p></main></body></html>`;
 
 // As Banda's engine serves its page (engine/src/page.rs), and the VM's own needs: its workers, its JIT, Debian's mirror.
-const policy = `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; frame-src 'self'; font-src 'self' data:; connect-src 'self' ${SECURE ? "wss" : "ws"}://${HOST} blob: data: https://mirror.unkernel.dev https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+const policy = `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; media-src 'self'; frame-src 'self'; font-src 'self' data:; connect-src 'self' ${SECURE ? "wss" : "ws"}://${HOST} blob: data: https://mirror.unkernel.dev https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
 const SAFE = {
   "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp", "cross-origin-resource-policy": "same-origin",
   "x-content-type-options": "nosniff", "referrer-policy": "strict-origin-when-cross-origin", ...(SECURE && { "strict-transport-security": "max-age=31536000" }),
