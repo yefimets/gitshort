@@ -1,9 +1,10 @@
 // GitShort: gitshort.com/<owner>/<repo> opens a GitHub repository in Banda, on a Linux VM in the visitor's own tab.
-// This server hands out files and carries the VMs' internet; no repository, login or code of a visitor is on it.
+// This server hands out files and carries the VMs' internet; no repository, login or code of a visitor is kept on it. What a visitor publishes to GitHub passes through (github.mjs).
 import http from "node:http"; import { createReadStream, readFileSync, statSync } from "node:fs"; import path from "node:path";
 import { isIPv6 } from "node:net";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { server as wisp, logging } from "@mercuryworkshop/wisp-js/server";
+import { github } from "./github.mjs";
 
 const here = import.meta.dirname, env = process.env;
 const PORT = Number(env.PORT ?? 8767), LISTEN = env.LISTEN ?? "127.0.0.1";
@@ -11,6 +12,8 @@ const ORIGIN = env.PUBLIC_ORIGIN ?? `http://127.0.0.1:${PORT}`; // Banda takes 1
 const HOST = new URL(ORIGIN).host, SECURE = ORIGIN.startsWith("https:");
 const CODE = env.ACCESS_CODE || ""; // when set, the IDE opens only with it
 const SECRET = env.SECRET || randomBytes(32).toString("hex");
+// Publishing to GitHub is there when an OAuth app of GitHub's is (README.md).
+const publish = env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET && github({ id: env.GITHUB_CLIENT_ID, secret: env.GITHUB_CLIENT_SECRET, origin: ORIGIN, seal: SECRET, web: env.GITHUB_WEB, api: env.GITHUB_API, page: (r, status, words, more) => page(r, status, SIGNED.replace("%WORDS%", () => escape(words)), more) });
 const GB = 1024 ** 3;
 const LIMIT = { sockets: Number(env.MAX_SOCKETS ?? 4), day: Number(env.GB_PER_DAY ?? 20) * GB, all: Number(env.GB_PER_DAY_ALL ?? 1000) * GB };
 
@@ -33,6 +36,7 @@ const IDE = read("web/index.html")
   .replace("</body>", () => `${read("site/boot.html")}</body>`);
 if (!entry) throw new Error("web/index.html has no entry module");
 const HOME = read("site/index.html");
+const SIGNED = `<!doctype html><html lang="en"><meta charset="utf-8"><title>GitHub · GitShort</title><link rel="stylesheet" href="/_/site/home.css"><script type="module" src="/_/site/signed-in.js"></script><body><main><p class="lead">%WORDS%</p></main></body></html>`;
 
 // As Banda's engine serves its page (engine/src/page.rs), and the VM's own needs: its workers, its JIT, Debian's mirror.
 const policy = `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self'; frame-src 'self'; font-src 'self' data:; connect-src 'self' ${SECURE ? "wss" : "ws"}://${HOST} blob: data: https://mirror.unkernel.dev https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
@@ -89,6 +93,7 @@ const s = http.createServer((q, r) => {
   if (u.pathname === "/_/health") { r.writeHead(200).end("ok"); return; }
   if (q.headers.host !== HOST) { r.writeHead(q.method === "GET" ? 308 : 403, { location: ORIGIN + q.url }).end(); return; }
   if (q.method === "POST" && u.pathname === "/_/code") return void takeCode(q, r);
+  if (publish && u.pathname.startsWith("/_/github/")) { if (allowed(q)) void publish(q, r, u); else r.writeHead(403).end(); return; }
   if (q.method !== "GET" && q.method !== "HEAD") { r.writeHead(405).end(); return; }
   if (u.pathname === "/") return home(q, r, 200);
   if (u.pathname === "/sw.js") return file(q, r, path.join(here, "vm/sw.js"), "no-cache");
@@ -99,7 +104,7 @@ const s = http.createServer((q, r) => {
   if (at.at !== u.pathname) { r.writeHead(302, { location: at.at + u.search }).end(); return; }
   if (!allowed(q)) return home(q, r, 200, { wants: at.at });
   const who = browserOf(q) ?? randomBytes(16).toString("base64url");
-  const config = { owner: at.owner, repo: at.repo, branch: at.branch, files: FILES, page: entry, wisp: `/_/wisp/${passOf(who)}/` };
+  const config = { owner: at.owner, repo: at.repo, branch: at.branch, publish: !!publish, files: FILES, page: entry, wisp: `/_/wisp/${passOf(who)}/` };
   page(r, 200, IDE.replace("%TITLE%", () => `${escape(`${at.owner}/${at.repo}`)} · GitShort`).replace("%CONFIG%", () => json(config)), { "set-cookie": `browser=${who}; ${KEEP}` });
 });
 

@@ -13,15 +13,23 @@ Needs Node 24.
     node server.mjs                  # http://127.0.0.1:8767
     ACCESS_CODE=… node server.mjs    # the IDE opens only with the code
 
+## Publish to GitHub
+
+The Publish button (the IDE's top right corner) puts a visitor's changes on a branch of their own fork, or of the repository itself when it is theirs. Signing in is asked only there. The button shows when the server has an OAuth app of GitHub's:
+
+1. Make one at https://github.com/settings/applications/new, with the callback `https://gitshort.com/_/github/callback` (for a local run: `http://127.0.0.1:8767/_/github/callback`, in an app of its own).
+2. Set `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, and a fixed `SECRET`, which seals the sign-ins: a new one signs everybody out.
+
 ## How it works
 
 - `server.mjs`: the start page, the IDE page, files, and the VMs' internet (Wisp: ports 80 and 443, no private addresses, limits for each visitor's address: `MAX_SOCKETS`, `GB_PER_DAY`, `GB_PER_DAY_ALL`).
 - `site/`: the start page and the loading screen.
 - `vm/host.js`: boots the VM ([unkernel](https://unkernel.dev)), clones the repository, installs the engine, Chromium, Claude Code and Codex, and writes the setup message. `vm/sw.js`: files from the VM.
+- `github.mjs`, `vm/publish.js`: publishing. Git in the VM writes the push, the page carries it, and the server adds the sign-in and passes it to GitHub. The sign-in is in a sealed cookie that neither the page's scripts nor the VM can read; the server keeps none.
 - `web/`: the built page of [Banda](https://github.com/0x1oceanlabs/banda) (commit f309b6f) with `patches/banda.patch`; `update-web.sh` takes a new build.
-- `deploy/`: a compose file and the lines for the Caddy in front of it. `deploy/.env` holds `ACCESS_CODE`, `SECRET` and `CADDY_NETWORK`.
+- `deploy/`: a compose file and the lines for the Caddy in front of it. `deploy/.env` holds `ACCESS_CODE`, `SECRET`, `CADDY_NETWORK`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
 
-Visitors' code, sign-ins and changes are only in their browser's storage; clearing the site's data deletes them.
+Visitors' code, sign-ins and changes are only in their browser's storage; clearing the site's data deletes them. What they publish is on GitHub.
 
 ## Other people's work
 

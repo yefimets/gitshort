@@ -3,9 +3,10 @@
 // socket (/ws) and its files (/b, /p, /u) go into the VM; nothing of it runs elsewhere.
 import { checkSupport, createKernel } from "/_/unkernel/web.mjs";
 import { websocketOver } from "/_/vm/ws.js";
+import { publishing } from "/_/vm/publish.js";
 
 const $ = (id) => document.getElementById(id);
-const { owner, repo, branch, files, page: PAGE, wisp } = JSON.parse($("gitshort").textContent);
+const { owner, repo, branch, publish, files, page: PAGE, wisp } = JSON.parse($("gitshort").textContent);
 const NAME = `${owner}/${repo}`;
 const urlOf = (name) => `/_/files/${files[name]}/${name}`;
 const params = new URLSearchParams(location.search);
@@ -401,6 +402,7 @@ async function start() {
   });
   $("vm-boot").hidden = true;
   mark("window");
+  if (publish) publishing({ vm: H.vm, dir, owner, repo, branch, note });
   behind.draw?.();
   await show(project);
   await H.browser;
