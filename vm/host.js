@@ -4,11 +4,13 @@
 import { checkSupport, createKernel } from "/_/unkernel/web.mjs";
 import { websocketOver } from "/_/vm/ws.js";
 import { get, post } from "/_/vm/github.js";
+import { httpOver } from "/_/vm/http.js";
+import { localApps } from "/_/vm/local.js";
 import { publishing } from "/_/vm/publish.js";
 import { boot as drawBoot, corner } from "/_/ui/ide/main.js";
 
 const $ = (id) => document.getElementById(id);
-const { owner, repo, branch, publish, files, page: PAGE, wisp } = JSON.parse($("gitshort").textContent);
+const { owner, repo, branch, publish, files, apps, page: PAGE, wisp } = JSON.parse($("gitshort").textContent);
 const NAME = `${owner}/${repo}`;
 const urlOf = (name) => `/_/files/${files[name]}/${name}`;
 const params = new URLSearchParams(location.search);
@@ -307,18 +309,18 @@ class VMWebSocket extends EventTarget {
   }
 }
 
-/** Answers the service worker (/sw.js) for a file of the engine's. */
-async function answer({ method, path, headers, body }, port) {
+/** Answers a service worker: /sw.js for a file of the engine's, and an app's (vm/local.js) for `app`, its port. */
+async function answer({ method, path, headers, body }, port, app) {
   port.postMessage({ mine: true });
   const stop = new AbortController();
   let credit = 8, wake;
   port.onmessage = ({ data }) => { if (data === "more") credit++; else stop.abort(); wake?.(); };
   try {
-    if (!H.door) throw new Error("Banda's engine is not running.");
+    if (!app && !H.door) throw new Error("Banda's engine is not running.");
     const head = new Headers(headers);
     head.set("accept-encoding", "identity");
-    const res = await H.vm.fetch(`http://localhost:${H.door}${path}`, { method, headers: head, body, redirect: "manual", signal: stop.signal });
-    port.postMessage({ status: res.status, headers: [...res.headers] });
+    const res = app ? await httpOver((p, o) => H.vm.connect(p, o), app.port, { method, path, headers, body, signal: stop.signal }) : await H.vm.fetch(`http://localhost:${H.door}${path}`, { method, headers: head, body, redirect: "manual", signal: stop.signal });
+    port.postMessage({ status: res.status, headers: app ? app.head([...res.headers]) : [...res.headers] });
     const reader = res.body?.getReader();
     while (reader) {
       while (credit <= 0 && !stop.signal.aborted) await new Promise((r) => { wake = r; });
@@ -329,7 +331,8 @@ async function answer({ method, path, headers, body }, port) {
     }
     port.postMessage({ end: true });
   } catch (error) {
-    if (!stop.signal.aborted) port.postMessage({ error: error.message });
+    if (app) note(`[app] ${method} ${path}: ${error.message}`);
+    if (!stop.signal.aborted) port.postMessage({ error: app ? app.failed() : error.message });
   }
 }
 
@@ -397,6 +400,8 @@ async function start() {
   const project = added.id ?? added.project?.id ?? added.project;
   say("Opening Banda…", 0.95);
   try { const seen = JSON.parse(localStorage.getItem("repos") ?? "[]").filter((r) => r !== NAME); localStorage.setItem("repos", JSON.stringify([NAME, ...seen].slice(0, 12))); } catch {}
+  // Banda's browser pane shows localhost with it (patches/banda.patch).
+  if (apps.length) H.show = localApps({ vm: H.vm, origins: apps, answer, closed: (port) => port === H.door, note });
   await import(PAGE);
   await new Promise((done) => {
     const drawn = new MutationObserver(() => { if ($("root").childElementCount) { drawn.disconnect(); done(); } });

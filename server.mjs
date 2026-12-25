@@ -10,6 +10,8 @@ const here = import.meta.dirname, env = process.env;
 const PORT = Number(env.PORT ?? 8767), LISTEN = env.LISTEN ?? "127.0.0.1";
 const ORIGIN = env.PUBLIC_ORIGIN ?? `http://127.0.0.1:${PORT}`; // Banda takes 127.0.0.1 as a local address, not "localhost"
 const HOST = new URL(ORIGIN).host, SECURE = ORIGIN.startsWith("https:");
+// Where the apps that visitors run show: origins of their own, so an app is never on this one. Each needs its name in DNS and in the proxy.
+const APPS = (env.APP_ORIGINS ?? (SECURE ? "" : [1, 2, 3, 4].map((n) => `http://app${n}.localhost:${PORT}`).join(" "))).split(/[ ,]+/).filter(Boolean).map((o) => new URL(o).origin);
 const CODE = env.ACCESS_CODE || ""; // when set, the IDE opens only with it
 const SECRET = env.SECRET || randomBytes(32).toString("hex");
 // Publishing to GitHub is there when an OAuth app of GitHub's is (README.md).
@@ -39,7 +41,7 @@ const HOME = read("site/index.html");
 const SIGNED = `<!doctype html><html lang="en" class="dark"><meta charset="utf-8"><title>GitHub · GitShort</title><link rel="stylesheet" href="/_/ui/home/main.css"><script type="module" src="/_/site/signed-in.js"></script><body><main class="signed"><p>%WORDS%</p></main></body></html>`;
 
 // As Banda's engine serves its page (engine/src/page.rs), and the VM's own needs: its workers, its JIT, Debian's mirror.
-const policy = `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; media-src 'self'; frame-src 'self'; font-src 'self' data:; connect-src 'self' ${SECURE ? "wss" : "ws"}://${HOST} blob: data: https://mirror.unkernel.dev https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+const policy = `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; media-src 'self'; frame-src 'self' ${APPS.join(" ")}; font-src 'self' data:; connect-src 'self' ${SECURE ? "wss" : "ws"}://${HOST} blob: data: https://mirror.unkernel.dev https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
 const SAFE = {
   "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp", "cross-origin-resource-policy": "same-origin",
   "x-content-type-options": "nosniff", "referrer-policy": "strict-origin-when-cross-origin", ...(SECURE && { "strict-transport-security": "max-age=31536000" }),
@@ -91,6 +93,7 @@ const home = (q, r, status, more = {}) => page(r, status, HOME.replace("%CONFIG%
 const s = http.createServer((q, r) => {
   const u = new URL(q.url, ORIGIN);
   if (u.pathname === "/_/health") { r.writeHead(200).end("ok"); return; }
+  if (APPS.some((o) => new URL(o).host === q.headers.host)) return appSide(q, r, u.pathname);
   if (q.headers.host !== HOST) { r.writeHead(q.method === "GET" ? 308 : 403, { location: ORIGIN + q.url }).end(); return; }
   if (q.method === "POST" && u.pathname === "/_/code") return void takeCode(q, r);
   if (publish && u.pathname.startsWith("/_/github/")) { if (allowed(q)) void publish(q, r, u); else r.writeHead(403).end(); return; }
@@ -104,9 +107,20 @@ const s = http.createServer((q, r) => {
   if (at.at !== u.pathname) { r.writeHead(302, { location: at.at + u.search }).end(); return; }
   if (!allowed(q)) return home(q, r, 200, { wants: at.at });
   const who = browserOf(q) ?? randomBytes(16).toString("base64url");
-  const config = { owner: at.owner, repo: at.repo, branch: at.branch, publish: !!publish, files: FILES, page: entry, wisp: `/_/wisp/${passOf(who)}/` };
+  const config = { owner: at.owner, repo: at.repo, branch: at.branch, publish: !!publish, files: FILES, apps: APPS, page: entry, wisp: `/_/wisp/${passOf(who)}/` };
   page(r, 200, IDE.replace("%TITLE%", () => `${escape(`${at.owner}/${at.repo}`)} · GitShort`).replace("%CONFIG%", () => json(config)), { "set-cookie": `browser=${who}; ${KEEP}` });
 });
+
+/** An app's origin: only the frame's own files. The app itself comes from the visitor's VM, by the service worker (app/sw.js). */
+const SHELL = read("app/shell.html").replace("%ORIGIN%", ORIGIN);
+function appSide(q, r, pathname) {
+  const own = { ...SAFE, "cross-origin-resource-policy": "cross-origin", "cross-origin-opener-policy": "unsafe-none", "cache-control": "no-cache" };
+  if (q.method !== "GET" && q.method !== "HEAD") return void r.writeHead(405, own).end();
+  if (pathname === "/__gitshort/") return void r.writeHead(200, { ...own, "content-type": TYPES[".html"], "content-security-policy": `default-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors ${ORIGIN}` }).end(SHELL);
+  const name = /^\/__gitshort\/(shell|sw|page)\.js$/.exec(pathname)?.[1];
+  if (!name) return void r.writeHead(404, { ...own, "content-type": TYPES[".txt"] }).end("This address shows an app that runs in an open GitShort tab. Open it there.");
+  file(q, r, path.join(here, `app/${name}.js`), "no-cache", { ...own, "service-worker-allowed": "/" });
+}
 
 async function takeCode(q, r) {
   const ip = addressOf(q);
@@ -128,10 +142,10 @@ function asset(q, r, pathname) {
 }
 const lost = (r) => void r.writeHead(404, SAFE).end("not found");
 
-function file(q, r, f, cache) {
+function file(q, r, f, cache, more) {
   let st; try { st = statSync(f); } catch {}
   if (!st?.isFile()) return lost(r);
-  const head = { ...SAFE, "content-type": TYPES[path.extname(f)] ?? "application/octet-stream", "accept-ranges": "bytes", etag: `"${st.size}-${Math.floor(st.mtimeMs)}"`, "cache-control": cache };
+  const head = { ...SAFE, "content-type": TYPES[path.extname(f)] ?? "application/octet-stream", "accept-ranges": "bytes", etag: `"${st.size}-${Math.floor(st.mtimeMs)}"`, "cache-control": cache, ...more };
   const m = /^bytes=(\d+)-(\d*)$/.exec(q.headers.range ?? "");
   if (!m && q.headers["if-none-match"]?.replace(/^W\//, "") === head.etag) { r.writeHead(304, head).end(); return; }
   let start = 0, end = st.size - 1, status = 200;

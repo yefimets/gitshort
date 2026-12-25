@@ -6,3 +6,9 @@ gitshort.com {
 www.gitshort.com {
 	redir https://gitshort.com{uri} permanent
 }
+
+# Where visitors' apps show (APP_ORIGINS).
+app1.gitshort.com, app2.gitshort.com, app3.gitshort.com, app4.gitshort.com {
+	encode zstd gzip
+	reverse_proxy gitshort:8080
+}

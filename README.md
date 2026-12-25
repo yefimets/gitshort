@@ -38,9 +38,10 @@ All of it is read from and written to GitHub's API; GitShort keeps none. Signing
 - `ui/`: the start page, the loading screen and the corner, in [Foldkit](https://foldkit.dev) with [Fluid Foldkit](https://fff.timhanlon.com) components, whose source is in `ui/src/fluid`. The server serves the built `ui/dist`, which is in git, so a server needs no build.
 - `site/`: the page the start page is drawn in, the icon and the notices.
 - `vm/host.js`: boots the VM ([unkernel](https://unkernel.dev)), clones the repository, installs the engine, Chromium, Claude Code and Codex, and writes the setup message. `vm/sw.js`: files from the VM.
+- `app/`, `vm/local.js`, `vm/http.js`: an app at `localhost` in the browser pane shows in a plain iframe. The frame is on an origin of its own (`APP_ORIGINS`), so an app never runs on GitShort's; its service worker and a small script take its requests and WebSockets to the page, which has the VM. Other addresses open in the VM's Chromium.
 - `github.mjs`, `ui/src/ide/corner.ts`, `vm/publish.js`, `vm/github.js`: the corner with updates, Share and Publish. The server asks GitHub's API for the page. To publish, git in the VM writes the push, the page carries it, and the server adds the sign-in and passes it to GitHub. The sign-in is in a sealed cookie that neither the page's scripts nor the VM can read; the server keeps none.
 - `web/`: the built page of [Banda](https://github.com/0x1oceanlabs/banda) (commit f309b6f) with `patches/banda.patch`; `update-web.sh` takes a new build.
-- `deploy/`: a compose file and the lines for the Caddy in front of it. `deploy/.env` holds `ACCESS_CODE`, `SECRET`, `CADDY_NETWORK`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+- `deploy/`: a compose file and the lines for the Caddy in front of it. `deploy/.env` holds `ACCESS_CODE`, `SECRET`, `CADDY_NETWORK`, `APP_ORIGINS` (`https://app1.gitshort.com https://app2.gitshort.com …`, one for each app open at once; each needs its name in DNS; without it localhost opens in the VM's Chromium), `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
 
 Visitors' code, sign-ins and changes are only in their browser's storage; clearing the site's data deletes them. What they publish is on GitHub.
 

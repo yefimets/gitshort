@@ -406,6 +406,8 @@ Sec-WebSocket-Version: 13\r
   return ws;
 }
 export {
+  Input,
+  readHead,
   WebSocketHandshakeError,
   sendableCloseCode,
   websocketOver

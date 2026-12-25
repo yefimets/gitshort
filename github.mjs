@@ -21,8 +21,10 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
       return JSON.parse(Buffer.concat([d.update(b.subarray(12, -16)), d.final()]));
     } catch {}
   };
-  const read = (q, name) => { const m = new RegExp(`(?:^|; *)${name}=([\\w-]+)`).exec(q.headers.cookie ?? ""); return m ? open(m[1]) : undefined; };
-  const cookie = (name, value, age) => `${name}=${value}; Path=/_/github/; Max-Age=${age}; HttpOnly; SameSite=Lax${origin.startsWith("https:") ? "; Secure" : ""}`;
+  // "__Host-" is only ever set by this very host: an app on app1.gitshort.com cannot put another sign-in in its place.
+  const own = (name) => (origin.startsWith("https:") ? `__Host-${name}` : name);
+  const read = (q, name) => { const m = new RegExp(`(?:^|; *)${own(name)}=([\\w-]+)`).exec(q.headers.cookie ?? ""); return m ? open(m[1]) : undefined; };
+  const cookie = (name, value, age) => `${own(name)}=${value}; Path=/; Max-Age=${age}; HttpOnly; SameSite=Lax${origin.startsWith("https:") ? "; Secure" : ""}`;
   const answer = (r, status, body, more) => r.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", ...more }).end(JSON.stringify(body));
   const wrong = (status, error, more, needs) => Object.assign(new Error(error), { status, more, needs });
 

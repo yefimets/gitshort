@@ -1,5 +1,5 @@
 diff --git a/apps/agents/pane/src/index.ts b/apps/agents/pane/src/index.ts
-index bd62ca9..c6794d5 100644
+index bd62ca9c1..c6794d5bc 100644
 --- a/apps/agents/pane/src/index.ts
 +++ b/apps/agents/pane/src/index.ts
 @@ -253,6 +253,15 @@ export const agents = defineModule({
@@ -19,10 +19,18 @@ index bd62ca9..c6794d5 100644
    },
  })
 diff --git a/apps/browser/pane/src/BrowserPane.tsx b/apps/browser/pane/src/BrowserPane.tsx
-index f7295e8..7ef4a11 100644
+index f7295e81b..28e0048f2 100644
 --- a/apps/browser/pane/src/BrowserPane.tsx
 +++ b/apps/browser/pane/src/BrowserPane.tsx
-@@ -240,6 +240,59 @@ function BrowserPane({
+@@ -63,6 +63,7 @@ import {
+ import { Downloads } from "./Downloads"
+ import { AskSite, Driving, HandedOver, Stopped, Words } from "./Glass"
+ import { LendButton, LentChip, LentMark } from "./Lend"
++import { type AppAct, type AppAt, framed, frames, LocalApp } from "./LocalApp"
+ import { said, Watched } from "./MachineView"
+ import { MachineSheet, NewTab } from "./MachineTabs"
+ import {
+@@ -240,6 +241,64 @@ function BrowserPane({
          now.current.open({ kind: browserPane.kind, args: now.current.kept }),
      }
    })
@@ -32,10 +40,15 @@ index f7295e8..7ef4a11 100644
 +  // last showed it, as after a restart.
 +  const asked = useRef(new Set<string>())
 +  const [old] = useState(() => readArgs(kept).tabs)
-+  const all = args.tabs.map((tab) => `${tab.id}${tab.machine}`).join(" ")
++  const all = args.tabs
++    .map((tab) => `${tab.id}${tab.machine}${!tab.url || framed(tab.url)}`)
++    .join(" ")
 +  useEffect(() => {
 +    if (browserHost()) return
 +    const onMachine = async (tab: Tab) => {
++      // An app at localhost shows in a frame here, and a tab with no
++      // address yet waits for one.
++      if (framed(tab.url) || (!tab.url && tab.machine === undefined)) return
 +      if (asked.current.has(tab.id)) return
 +      if (tab.machine !== undefined) {
 +        if (!old.includes(tab)) return
@@ -82,17 +95,293 @@ index f7295e8..7ef4a11 100644
    const ids = args.tabs.map((tab) => tab.id)
    useEffect(
      () => hold(ids, holder),
-@@ -1323,7 +1376,7 @@ function Notice({
- }) {
-   if (!("banda" in window)) {
-     return (
--      <Words>The browser shows pages in Banda's desktop window only.</Words>
-+      <Words>Opening a tab on this Project's machine…</Words>
-     )
+@@ -318,14 +377,16 @@ function BrowserPane({
+     onNew: () => change(afterTabKey(args, "tab-new", newId())),
+     // A blank tab on the Project's machine, in the Project's profile
+     // there, which this Pane then watches: the Person types its address.
+-    onThere: () =>
++    onThere: () => {
++      if (frames()) return change(withTab(args, blankTab(newId())))
+       void said(
+         engine.call("browser.open", {}, { project }).then((answer) => {
+           const opened = openedTab(answer)
+           if (opened !== undefined) holder.watch(opened)
+           void readMachineTabs(engine, project)
+         })
+-      ),
++      )
++    },
+     onWatch: (machine, url) => holder.watch(machine, url),
    }
-   if (!url) return <Words>Search or type an address above.</Words>
+   return (
+@@ -342,7 +403,25 @@ function BrowserPane({
+       focused={focused}
+       selected={selected}
+       title={browserPane.title(args)}
+-      onOpen={(url) => update(withChanged(args, { ...tab, url }))}
++      onOpen={(url) => {
++        // A machine's tab that showed an app in a frame goes elsewhere: a
++        // new tab of the machine takes its place.
++        const { machine, ...rest } = tab
++        if (machine === undefined || framed(url))
++          return update(withChanged(args, { ...tab, url }))
++        update({
++          ...args,
++          tabs: args.tabs.with(args.shown, { ...rest, id: newId(), url }),
++        })
++        void said(
++          engine
++            .call("browser.close", { tab: machine }, { project })
++            .catch((error: unknown) => {
++              // One the machine has no more is closed already.
++              if ((error as { code?: string }).code !== "not_found") throw error
++            })
++        )
++      }}
+       onPage={(url, title) =>
+         update(withChanged(now.current.args, { ...tab, url, title }))
+       }
+@@ -460,8 +539,14 @@ function Browser({
+   const address = useRef<HTMLInputElement>(null)
+   // The page is made once its tab shows with an address to open. A
+   // machine's tab has none: its machine has the page.
+-  const { machine } = tab
+-  const page = tab.url && machine === undefined ? pageOf(tab.id, tab.url) : null
++  // Nor has an app at localhost: a frame shows it, whoever opened the tab.
++  const local = framed(tab.url)
++  const machine = local ? undefined : tab.machine
++  const appAct = useRef<((act: AppAct) => void) | null>(null)
++  const [appAt, setAppAt] = useState<AppAt & { tab: string }>()
++  const app = local && appAt?.tab === tab.id ? appAt : undefined
++  const page =
++    tab.url && machine === undefined && !local ? pageOf(tab.id, tab.url) : null
+   const watch = useWatch(engine, project, machine)
+   const { told, nowhere } = watch
+   // The machine that has the Pane's Project, as the directory says.
+@@ -514,7 +599,7 @@ function Browser({
+     [place]
+   )
+   // The Pane draws again on any page's change (`watchPages`).
+-  const state = page?.state ?? BLANK
++  const state = page?.state ?? (app ? { ...BLANK, ...app } : BLANK)
+ 
+   useEffect(() => {
+     const element = slot.current
+@@ -556,7 +641,8 @@ function Browser({
+ 
+   const open = (typed: string) => {
+     const to = addressOf(typed, settings.search)
+-    if (machine !== undefined) go(to)
++    if (local || framed(to)) onOpen(to)
++    else if (machine !== undefined) go(to)
+     else if (page) page.load(to)
+     else onOpen(to)
+   }
+@@ -622,7 +708,10 @@ function Browser({
+       else if (own || (key !== "tab-new" && key !== "tab-reopen")) onTabKey(key)
+       else if (key === "tab-new" && onThere) onThere()
+     } else if (page) ON_PAGE[key](page)
+-    else if (key !== "devtools") go(key === "reload-hard" ? "reload" : key)
++    else if (local) {
++      if (key !== "devtools")
++        appAct.current?.(key === "reload-hard" ? "reload" : key)
++    } else if (key !== "devtools") go(key === "reload-hard" ? "reload" : key)
+     return true
+   }
+   const scope = useScope(
+@@ -696,7 +785,13 @@ function Browser({
+               disabled={
+                 machine === undefined ? !state.back : !live || nowhere("back")
+               }
+-              onClick={() => (page ? page.back() : go("back"))}
++              onClick={() =>
++                local
++                  ? appAct.current?.("back")
++                  : page
++                    ? page.back()
++                    : go("back")
++              }
+             >
+               <ArrowLeftIcon />
+             </Button>
+@@ -710,7 +805,13 @@ function Browser({
+                   ? !state.forward
+                   : !live || nowhere("forward")
+               }
+-              onClick={() => (page ? page.forward() : go("forward"))}
++              onClick={() =>
++                local
++                  ? appAct.current?.("forward")
++                  : page
++                    ? page.forward()
++                    : go("forward")
++              }
+             >
+               <ArrowRightIcon />
+             </Button>
+@@ -719,8 +820,14 @@ function Browser({
+               size="icon-xs"
+               aria-label="Reload"
+               title="Reload (Ctrl+R)"
+-              disabled={machine === undefined ? !page : !live}
+-              onClick={() => (page ? page.reload() : go("reload"))}
++              disabled={machine === undefined ? !page && !local : !live}
++              onClick={() =>
++                local
++                  ? appAct.current?.("reload")
++                  : page
++                    ? page.reload()
++                    : go("reload")
++              }
+             >
+               <RotateCwIcon
+                 className={state.loading ? "animate-spin" : undefined}
+@@ -747,7 +854,7 @@ function Browser({
+             key={tab.id}
+             ref={address}
+             url={state.url || tab.url}
+-            whole={machine !== undefined}
++            whole={machine !== undefined || local}
+             onOpen={open}
+             onLeave={() =>
+               page
+@@ -843,10 +950,20 @@ function Browser({
+         <div
+           ref={held}
+           // A machine's tab holds nothing in the window's layer.
+-          {...(machine === undefined && { [HOLDS]: tab.id })}
++          {...(machine === undefined && !local && { [HOLDS]: tab.id })}
+           className="relative min-w-0 flex-1 overflow-hidden"
+         >
+-          {machine === undefined ? (
++          {local ? (
++            <LocalApp
++              key={tab.id}
++              url={tab.url}
++              actRef={appAct}
++              onAt={(at) => {
++                setAppAt({ ...at, tab: tab.id })
++                onPage(at.url, at.title)
++              }}
++            />
++          ) : machine === undefined ? (
+             <Notice state={state} page={page} url={tab.url} />
+           ) : (
+             <Watched
+@@ -1321,12 +1438,10 @@ function Notice({
+   page: Page | null
+   url: string
+ }) {
++  if (!url) return <Words>Search or type an address above.</Words>
+   if (!("banda" in window)) {
+-    return (
+-      <Words>The browser shows pages in Banda's desktop window only.</Words>
+-    )
++    return <Words>Opening a tab on this Project's machine…</Words>
+   }
+-  if (!url) return <Words>Search or type an address above.</Words>
+   if (!state.crashed && !state.failed) return null
+   return (
+     <Words
+diff --git a/apps/browser/pane/src/LocalApp.tsx b/apps/browser/pane/src/LocalApp.tsx
+new file mode 100644
+index 000000000..ea46edc3a
+--- /dev/null
++++ b/apps/browser/pane/src/LocalApp.tsx
+@@ -0,0 +1,91 @@
++/**
++ * A tab at localhost where the page itself runs the machine: the app is
++ * shown in a plain frame of the Person's own browser, whose requests the
++ * page takes into the machine. It needs no browser on the machine, and no
++ * picture of one.
++ */
++import { useEffect, useRef, useState } from "react"
++import { Words } from "./Glass"
++
++/** Where the frame's app is, or why there is none. */
++export type AppAt = {
++  url: string
++  title: string
++  back: boolean
++  forward: boolean
++  failed?: string
++}
++export type AppAct = "back" | "forward" | "reload"
++type Shown = {
++  load: (url: string) => void
++  go: (act: AppAct) => void
++  close: () => void
++}
++type Show = (
++  element: HTMLElement,
++  url: string,
++  told: (at: AppAt) => void
++) => Shown
++
++const LOCAL =
++  /^http:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?([/?#]|$)/i
++
++const showOf = () => (globalThis as { bandaVM?: { show?: Show } }).bandaVM?.show
++
++/** Whether the page shows such apps: a new tab then needs no machine yet. */
++export const frames = (): boolean => showOf() !== undefined
++
++/** Whether `url` is an app of the machine's that shows in a frame here. */
++export function framed(url: string): boolean {
++  return showOf() !== undefined && LOCAL.test(url)
++}
++
++/** The app at `url`; `actRef` holds what the Pane's buttons do. */
++export function LocalApp({
++  url,
++  actRef,
++  onAt,
++}: {
++  url: string
++  actRef: React.RefObject<((act: AppAct) => void) | null>
++  onAt: (at: AppAt) => void
++}) {
++  const slot = useRef<HTMLDivElement>(null)
++  const shown = useRef<Shown | null>(null)
++  const at = useRef("")
++  const tell = useRef(onAt)
++  const [failed, setFailed] = useState<string>()
++  useEffect(() => {
++    tell.current = onAt
++  })
++  useEffect(() => {
++    // Where the app went by itself is no address to load again.
++    if (url === at.current) return
++    at.current = url
++    if (shown.current) return shown.current.load(url)
++    if (!slot.current) return
++    const made = showOf()?.(slot.current, url, (now) => {
++      setFailed(now.failed)
++      if (now.failed) return
++      at.current = now.url
++      tell.current(now)
++    })
++    shown.current = made ?? null
++    actRef.current = made?.go ?? null
++  }, [url, actRef])
++  useEffect(
++    () => () => {
++      shown.current?.close()
++      shown.current = null
++      actRef.current = null
++      at.current = ""
++    },
++    [actRef]
++  )
++  return (
++    <>
++      <div ref={slot} className="absolute inset-0" />
++      {failed && <Words>{failed}</Words>}
++    </>
++  )
++}
 diff --git a/client/web/src/devices/push.ts b/client/web/src/devices/push.ts
-index 606d130..f3a2589 100644
+index 606d13034..f3a25893b 100644
 --- a/client/web/src/devices/push.ts
 +++ b/client/web/src/devices/push.ts
 @@ -66,7 +66,7 @@ export async function standing(browser: Browser = ours()): Promise<Stand> {
