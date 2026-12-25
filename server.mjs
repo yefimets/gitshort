@@ -5,6 +5,7 @@ import { isIPv6 } from "node:net";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { server as wisp, logging } from "@mercuryworkshop/wisp-js/server";
 import { github } from "./github.mjs";
+import { shares } from "./share.mjs";
 
 const here = import.meta.dirname, env = process.env;
 const PORT = Number(env.PORT ?? 8767), LISTEN = env.LISTEN ?? "127.0.0.1";
@@ -16,6 +17,9 @@ const CODE = env.ACCESS_CODE || ""; // when set, the IDE opens only with it
 const SECRET = env.SECRET || randomBytes(32).toString("hex");
 // Publishing to GitHub is there when an OAuth app of GitHub's is (README.md).
 const publish = env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET && github({ id: env.GITHUB_CLIENT_ID, secret: env.GITHUB_CLIENT_SECRET, origin: ORIGIN, seal: SECRET, web: env.GITHUB_WEB, api: env.GITHUB_API, page: (r, status, words, more) => page(r, status, SIGNED.replace("%WORDS%", () => escape(words)), more) });
+// Live previews are at random names under this domain: they need a wildcard in DNS and in the proxy, so a server says when it has them.
+const SHARE = env.SHARE_DOMAIN ?? (SECURE ? "" : `localhost:${PORT}`);
+const share = SHARE && shares({ domain: SHARE, secure: SECURE, secret: SECRET });
 const GB = 1024 ** 3;
 const LIMIT = { sockets: Number(env.MAX_SOCKETS ?? 4), day: Number(env.GB_PER_DAY ?? 20) * GB, all: Number(env.GB_PER_DAY_ALL ?? 1000) * GB };
 
@@ -103,6 +107,8 @@ const home = (q, r, status, more = {}) => page(r, status, HOME.replace("%CONFIG%
 const s = http.createServer((q, r) => {
   const u = new URL(q.url, ORIGIN);
   if (u.pathname === "/_/health") { r.writeHead(200).end("ok"); return; }
+  const preview = share && share.nameOf(q.headers.host);
+  if (preview) return share.request(q, r, preview);
   if (APPS.some((o) => new URL(o).host === q.headers.host)) return appSide(q, r, u.pathname);
   if (q.headers.host !== HOST) { r.writeHead(q.method === "GET" ? 308 : 403, { location: ORIGIN + q.url }).end(); return; }
   if (q.method === "POST" && u.pathname === "/_/code") return void takeCode(q, r);
@@ -117,7 +123,7 @@ const s = http.createServer((q, r) => {
   if (at.at !== u.pathname) { r.writeHead(302, { location: at.at + u.search }).end(); return; }
   if (!allowed(q)) return home(q, r, 200, { wants: at.at });
   const who = browserOf(q) ?? randomBytes(16).toString("base64url");
-  const config = { owner: at.owner, repo: at.repo, branch: at.branch, publish: !!publish, files: FILES, apps: APPS, page: entry, wisp: `/_/wisp/${passOf(who)}/` };
+  const config = { owner: at.owner, repo: at.repo, branch: at.branch, publish: !!publish, files: FILES, apps: APPS, page: entry, wisp: `/_/wisp/${passOf(who)}/`, ...(share && { share: `/_/share/${passOf(who)}/` }) };
   page(r, 200, IDE.replace("%TITLE%", () => `${escape(`${at.owner}/${at.repo}`)} · GitShort`).replace("%CONFIG%", () => json(config)), { "set-cookie": `browser=${who}; ${KEEP}` });
 });
 
@@ -128,7 +134,7 @@ function appSide(q, r, pathname) {
   if (q.method !== "GET" && q.method !== "HEAD") return void r.writeHead(405, own).end();
   if (pathname === "/__gitshort/") return void r.writeHead(200, { ...own, "content-type": TYPES[".html"], "content-security-policy": `default-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors ${ORIGIN}` }).end(SHELL);
   const name = /^\/__gitshort\/(shell|sw|page)\.js$/.exec(pathname)?.[1];
-  if (!name) return void r.writeHead(404, { ...own, "content-type": TYPES[".txt"] }).end("This address shows an app that runs in an open GitShort tab. Open it there.");
+  if (!name) return void r.writeHead(404, { ...own, "content-type": TYPES[".txt"] }).end("This address works only in the browser that runs the app, while its GitShort tab is open. To show the app to someone else, use Live preview in GitShort: it gives you a link to send.");
   script(q, r, path.join(here, `app/${name}.js`), "no-cache", { ...own, "service-worker-allowed": "/" });
 }
 
@@ -186,19 +192,21 @@ function file(q, r, f, cache, more) {
 // The web only (80, 443): never this server's own network, and no mail, ssh or UDP.
 Object.assign(wisp.options, { port_whitelist: [80, 443], allow_loopback_ips: false, allow_private_ips: false, allow_udp_streams: false, dns_result_order: "ipv4first", stream_limit_total: 512, parse_real_ip: false });
 logging.set_level(logging.ERROR);
-const used = new Map(); // by address: { sockets, bytes } of today
+const used = new Map(); // by address: { wisp, share: sockets now, bytes: today's }
 let all = 0;
-setInterval(() => { for (const [ip, one] of used) if (one.sockets) one.bytes = 0; else used.delete(ip); all = 0; }, 86400_000).unref();
+setInterval(() => { for (const [ip, one] of used) if (one.wisp || one.share) one.bytes = 0; else used.delete(ip); all = 0; }, 86400_000).unref();
 
 s.on("upgrade", (q, sock, head) => {
-  const ip = addressOf(q), pass = /^\/_\/wisp\/([\w.-]+)\/$/.exec(q.url)?.[1];
-  const refuse = (words) => sock.end(`HTTP/1.1 ${words}\r\nConnection: close\r\n\r\n`);
   sock.on("error", () => sock.destroy());
-  if (!pass || q.headers.host !== HOST || q.headers.origin !== ORIGIN || !passed(pass, browserOf(q)) || !allowed(q)) return refuse("403 Forbidden");
-  const mine = used.get(ip) ?? { sockets: 0, bytes: 0 };
+  const preview = share && share.nameOf(q.headers.host);
+  if (preview) return share.upgrade(q, sock, head, preview);
+  const ip = addressOf(q), [, road, pass] = /^\/_\/(wisp|share)\/([\w.-]+)\/(?:\?|$)/.exec(q.url) ?? [];
+  const refuse = (words) => sock.end(`HTTP/1.1 ${words}\r\nConnection: close\r\n\r\n`);
+  if (!pass || (road === "share" && !share) || q.headers.host !== HOST || q.headers.origin !== ORIGIN || !passed(pass, browserOf(q)) || !allowed(q)) return refuse("403 Forbidden");
+  const mine = used.get(ip) ?? { wisp: 0, share: 0, bytes: 0 };
   used.set(ip, mine);
-  if (mine.sockets >= LIMIT.sockets || mine.bytes > LIMIT.day || all > LIMIT.all) return refuse("429 Too Many Requests");
-  mine.sockets++;
+  if (mine[road] >= LIMIT.sockets || mine.bytes > LIMIT.day || all > LIMIT.all) return refuse("429 Too Many Requests");
+  mine[road]++;
   let seen = 0, total = 0;
   const count = () => {
     const now = sock.bytesRead + sock.bytesWritten, more = now - seen;
@@ -206,7 +214,8 @@ s.on("upgrade", (q, sock, head) => {
     if (mine.bytes > LIMIT.day || all > LIMIT.all) sock.destroy();
   };
   const timer = setInterval(count, 5000);
-  sock.on("close", () => { clearInterval(timer); count(); mine.sockets--; console.log(`${new Date().toISOString()} vm ${ip} ${(total / 1e6).toFixed(1)} MB`); });
+  sock.on("close", () => { clearInterval(timer); count(); mine[road]--; console.log(`${new Date().toISOString()} ${road === "wisp" ? "vm" : "preview"} ${ip} ${(total / 1e6).toFixed(1)} MB`); });
+  if (road === "share") return share.open(q, sock, head);
   q.url = "/"; wisp.routeRequest(q, sock, head);
 });
 

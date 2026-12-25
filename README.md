@@ -20,12 +20,20 @@ Needs Node 24.
 
 Banda's theme has the same names as Fluid's, so `ui/scope.ts` puts all CSS of the IDE's page under `.gs-ui`.
 
-## GitHub: updates, Share and Publish
+## Live preview, and how it differs from Invite and Publish
+
+- **Live preview** shows the running app to friends: a random link (`https://kind-tiger-zntwsj.gitshort.com`), no account needed. It works while the visitor's GitShort tab is open.
+- **Invite** lets people change the code, on GitHub.
+- **Publish** puts the visitor's changes on GitHub.
+
+The server needs `SHARE_DOMAIN` (`gitshort.com`) for it, with `*.gitshort.com` in DNS and in the proxy; without it the button is not there.
+
+## GitHub: updates, Invite and Publish
 
 The Publish button (the IDE's top right corner) puts a visitor's changes on a branch of their own fork, or of the repository itself when it is theirs. For someone else's repository they can choose Private: GitHub keeps a fork of a public repository public, so their changes then go to a private repository of its own (`<name>-private`), with the files as they were opened and their commits, not the older history. Beside it, in place of Banda's clock and bell:
 
 - **Updates**: what waits for the visitor (invitations, reviews, pull requests to merge, what is assigned to them) and the last commits of others.
-- **Share**: who has access, inviting and removing people, and the public/private switch. For someone else's repository it is about the visitor's own fork.
+- **Invite**: who has access, inviting and removing people, and the public/private switch. For someone else's repository it is about the visitor's own fork.
 
 All of it is read from and written to GitHub's API; GitShort keeps none. Signing in is asked only when one of these is used, and the permission for private repositories (`repo`) only when the switch is. They show when the server has an OAuth app of GitHub's:
 
@@ -39,9 +47,10 @@ All of it is read from and written to GitHub's API; GitShort keeps none. Signing
 - `site/`: the page the start page is drawn in, the icon and the notices.
 - `vm/host.js`: boots the VM ([unkernel](https://unkernel.dev)), clones the repository, installs the engine, Chromium, Claude Code and Codex, and writes the setup message. `vm/sw.js`: files from the VM.
 - `app/`, `vm/local.js`, `vm/http.js`: an app at `localhost` in the browser pane shows in a plain iframe. The frame is on an origin of its own (`APP_ORIGINS`), so an app never runs on GitShort's; its service worker and a small script take its requests and WebSockets to the page, which has the VM. Other addresses open in the VM's Chromium.
-- `github.mjs`, `ui/src/ide/corner.ts`, `vm/publish.js`, `vm/github.js`: the corner with updates, Share and Publish. The server asks GitHub's API for the page. To publish, git in the VM writes the push, the page carries it, and the server adds the sign-in and passes it to GitHub. The sign-in is in a sealed cookie that neither the page's scripts nor the VM can read; the server keeps none.
+- `share.mjs`, `vm/share.js`: Live preview. The tab holds one WebSocket to the server, and each request of a friend is a connection through it to the one port the visitor chose. The app sees `localhost` as its host. The bytes count towards the visitor's `GB_PER_DAY`. An app's page that calls another port by `http://localhost:…` works in the pane, not for friends.
+- `github.mjs`, `ui/src/ide/corner.ts`, `vm/publish.js`, `vm/github.js`: the corner with updates, Invite and Publish. The server asks GitHub's API for the page. To publish, git in the VM writes the push, the page carries it, and the server adds the sign-in and passes it to GitHub. The sign-in is in a sealed cookie that neither the page's scripts nor the VM can read; the server keeps none.
 - `web/`: the built page of [Banda](https://github.com/0x1oceanlabs/banda) (commit f309b6f) with `patches/banda.patch`; `update-web.sh` takes a new build.
-- `deploy/`: a compose file and the lines for the Caddy in front of it. `deploy/.env` holds `ACCESS_CODE`, `SECRET`, `CADDY_NETWORK`, `APP_ORIGINS` (`https://app1.gitshort.com https://app2.gitshort.com …`, one for each app open at once; each needs its name in DNS; without it localhost opens in the VM's Chromium), `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+- `deploy/`: a compose file and the lines for the Caddy in front of it. `deploy/.env` holds `ACCESS_CODE`, `SECRET`, `CADDY_NETWORK`, `SHARE_DOMAIN`, `APP_ORIGINS` (`https://app1.gitshort.com https://app2.gitshort.com …`, one for each app open at once; each needs its name in DNS; without it localhost opens in the VM's Chromium), `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
 
 Visitors' code, sign-ins and changes are only in their browser's storage; clearing the site's data deletes them. What they publish is on GitHub.
 

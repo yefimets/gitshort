@@ -3,6 +3,8 @@
   const Native = window.WebSocket, LOCAL = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/;
   /** The frame around the app (shell.js), however deep this page is in it. */
   const shell = () => { for (let w = window; ; w = w.parent) { try { if (w.gitshortSocket) return w; } catch { return; } if (w === w.parent) return; } };
+  /** In a tab of its own there is no frame around: the service worker hands the socket to the one in the open GitShort tab. */
+  const worker = () => { const it = navigator.serviceWorker?.controller; return it && { gitshortSocket: (asked, port) => it.postMessage({ appSocket: asked }, [port]) }; };
   class VMSocket extends EventTarget {
     static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
     CONNECTING = 0; OPEN = 1; CLOSING = 2; CLOSED = 3;
@@ -12,7 +14,7 @@
     constructor(url, protocols) {
       const at = new URL(url, location.href);
       at.protocol = at.protocol.replace("http", "ws");
-      const own = at.host === location.host, frame = (own || LOCAL.test(at.hostname)) && shell();
+      const own = at.host === location.host, frame = (own || LOCAL.test(at.hostname)) && (shell() ?? worker());
       if (!frame) return protocols === undefined ? new Native(url) : new Native(url, protocols);
       super();
       this.url = at.href;

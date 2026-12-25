@@ -7,10 +7,11 @@ import { get, post } from "/_/vm/github.js";
 import { httpOver } from "/_/vm/http.js";
 import { localApps } from "/_/vm/local.js";
 import { publishing } from "/_/vm/publish.js";
+import { sharing } from "/_/vm/share.js";
 import { boot as drawBoot, corner } from "/_/ui/ide/main.js";
 
 const $ = (id) => document.getElementById(id);
-const { owner, repo, branch, publish, files, apps, page: PAGE, wisp } = JSON.parse($("gitshort").textContent);
+const { owner, repo, branch, publish, files, apps, page: PAGE, wisp, share } = JSON.parse($("gitshort").textContent);
 const NAME = `${owner}/${repo}`;
 const urlOf = (name) => `/_/files/${files[name]}/${name}`;
 const params = new URLSearchParams(location.search);
@@ -336,6 +337,34 @@ async function answer({ method, path, headers, body }, port, app) {
   }
 }
 
+const known = new Map(); // port -> what answered there, while it is open
+/** The apps that run in the VM now: ports that answer as a web server, but those of the engine, its browser, the agents and debuggers. */
+async function running() {
+  // By the program that has the port, not by who started it: an app an agent started is an app.
+  const open = await sh(`OURS=" $(for E in /proc/[0-9]*/exe; do case "$(readlink "$E")" in /opt/banda/banda*|*/claude*|*/codex*|*chrom*|*headless*) ls -l "\${E%exe}fd" 2>/dev/null | grep -o 'socket:\\[[0-9]*' | cut -d[ -f2;; esac; done | tr '\\n' ' ')"
+cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v ours="$OURS" '$4 == "0A" && !index(ours, " " $10 " ") { sub(/.*:/, "", $2); print $2 }' | sort -u`);
+  const ports = open.split("\n").filter(Boolean).map((hex) => parseInt(hex, 16)).filter((port) => port !== H.door);
+  for (const port of known.keys()) if (!ports.includes(port)) known.delete(port);
+  const ask = async (port, path) => {
+    const res = await httpOver((p, o) => H.vm.connect(p, o), port, { method: "GET", path, headers: [["accept", "text/html,*/*"], ["accept-encoding", "identity"]], signal: AbortSignal.timeout(4000) });
+    let text = "";
+    const reader = res.body?.pipeThrough(new TextDecoderStream()).getReader();
+    while (reader && text.length < 65536) { const { done, value } = await reader.read(); if (done) break; text += value; }
+    void reader?.cancel().catch(() => {});
+    return { text, html: /html/i.test(res.headers.find(([name]) => name === "content-type")?.[1] ?? "") };
+  };
+  await Promise.all(ports.filter((port) => !known.has(port)).map(async (port) => {
+    try {
+      if (/"(Browser|webSocketDebuggerUrl)"/.test((await ask(port, "/json/version")).text)) return void known.set(port, undefined);
+      const { text, html } = await ask(port, "/");
+      const title = html && /<title[^>]*>([^<]*)/i.exec(text)?.[1];
+      known.set(port, { port, html, title: (title && new DOMParser().parseFromString(title, "text/html").body.textContent.trim().slice(0, 80)) || "" });
+    } catch {}
+  }));
+  // Pages first: another port is often the server behind one.
+  return [...known.values()].filter(Boolean).sort((a, b) => b.html - a.html || a.port - b.port).map(({ port, title }) => ({ port, title }));
+}
+
 async function roads() {
   globalThis.WebSocket = VMWebSocket;
   navigator.serviceWorker.addEventListener("message", ({ data, ports }) => { if (data?.bandaFetch && H.vm) void answer(data.bandaFetch, ports[0]); });
@@ -409,7 +438,8 @@ async function start() {
   });
   screen.say({ open: false });
   mark("window");
-  if (publish) corner({ owner, repo, note, get, post, publishing: publishing({ vm: H.vm, dir, owner, repo, branch, note }) });
+  const preview = share && { ...sharing({ road: share, connect: (p, o) => H.vm.connect(p, o), note }), running };
+  if (publish) corner({ owner, repo, note, get, post, preview, publishing: publishing({ vm: H.vm, dir, owner, repo, branch, note }) });
   behind.draw?.();
   await show(project);
   await H.browser;

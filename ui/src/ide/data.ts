@@ -20,6 +20,12 @@ export const Access = Schema.Struct({
 });
 export type Access = typeof Access.Type;
 
+/** An app that runs in the VM, and one that friends can open by a link (vm/share.js). */
+export const App = Schema.Struct({ port: Schema.Number, title: Schema.String });
+export type App = typeof App.Type;
+export const Shared = Schema.Struct({ port: Schema.Number, url: Schema.String, state: Schema.Literals(['starting', 'live', 'away']) });
+export type Shared = typeof Shared.Type;
+
 export const Changed = Schema.Struct({ path: Schema.String, how: Schema.String, on: Schema.Boolean });
 export const Look = Schema.Struct({ base: Schema.String, name: Schema.String, ahead: Schema.Number, workflows: Schema.Boolean, private: Schema.Boolean, files: Schema.Array(Changed) });
 export type Look = typeof Look.Type;

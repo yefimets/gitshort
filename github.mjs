@@ -199,7 +199,7 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
       copy = made.body;
     } else if (had.status !== 200) throw told(had, "answer");
     else if (copy.name?.toLowerCase() !== name.toLowerCase() || !isCopy(copy, owner, repo)) throw wrong(409, `You already have another repository named ${name}. Rename it on GitHub, then try again.`);
-    if (copy.private !== true) throw wrong(409, `${who.login}/${name} is public now, so nothing was sent. Make it private in Share, then try again.`);
+    if (copy.private !== true) throw wrong(409, `${who.login}/${name} is public now, so nothing was sent. Make it private in Invite, then try again.`);
     await ready(who, copy.name, "private copy");
     return { owner: copy.owner.login, repo: copy.name, fork: false, private: true };
   }

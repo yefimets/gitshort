@@ -1,5 +1,6 @@
-// The end of the window's top bar: who works on the repository, what is new in it, Share and Publish. All of it is
-// GitHub's own: people, invitations, commits, pull requests and who sees the repository. GitShort keeps none of it.
+// The end of the window's top bar: who works on the repository, what is new in it, Live preview, Invite and Publish.
+// Live preview shows the running app to friends (vm/share.js) and needs no sign-in. The rest is GitHub's own: people,
+// invitations, commits, pull requests and who sees the repository. GitShort keeps none of it.
 import { Effect, Queue, Schema, Stream } from 'effect';
 import { Command, Mount, Runtime, type Update } from 'foldkit';
 import type { Html, HtmlBuilder } from 'foldkit/html';
@@ -10,7 +11,7 @@ import * as Field from '../fluid/components/field';
 import * as Input from '../fluid/components/input';
 import * as Tabs from '../fluid/components/tabs';
 import { mountHover } from '../fluid/fluid-hover/engine';
-import { Access, Changed, Look, Me, News, Problem, Target, ago, problem, type Need, type Person } from './data';
+import { Access, App, Shared, Changed, Look, Me, News, Problem, Target, ago, problem, type Need, type Person } from './data';
 
 type Git = Readonly<{
   look: () => Promise<Look>;
@@ -25,11 +26,18 @@ export type Deps = Readonly<{
   get: (path: string) => Promise<unknown>;
   post: (path: string, body: unknown) => Promise<unknown>;
   publishing: Git;
+  preview?: Readonly<{
+    running: () => Promise<readonly App[]>;
+    start: (port: number) => Promise<string>;
+    stop: (port: number) => void;
+    list: () => readonly Shared[];
+    watch: (heard: (all: readonly Shared[]) => void) => () => void;
+  }> | undefined;
 }>;
 
 const EVERY = 120_000; // how often updates are asked for, while the page is looked at
 
-const Panel = Schema.Literals(['updates', 'share', 'publish']);
+const Panel = Schema.Literals(['updates', 'preview', 'share', 'publish']);
 type Panel = typeof Panel.Type;
 const Said = Schema.Struct({ text: Schema.String, wrong: Schema.Boolean });
 /** Where publishing is: the panel shows one of these. */
@@ -45,6 +53,10 @@ const Model = Schema.Struct({
   seen: Schema.String, // commits up to here are not new
   since: Schema.String, // what was new as the panel opened
   replying: Schema.Boolean,
+  apps: Schema.NullOr(Schema.Array(App)), // what runs in the VM; none before it was looked at
+  round: Schema.Number, // which opening of the panel looks for them
+  shared: Schema.Array(Shared), // what friends can open now
+  copied: Schema.Number, // the port whose link was just copied
   access: Schema.NullOr(Access),
   asked: Schema.Boolean, // access was answered, if only that nothing is shared
   changing: Schema.Boolean,
@@ -81,6 +93,14 @@ const Message = defineMessageUnion({
   Due: {},
   GotNews: { news: News },
   Replied: { invitation: Schema.Number, yes: Schema.Boolean },
+  // live preview
+  GotApps: { round: Schema.Number, apps: Schema.Array(App) },
+  SharedNow: { shared: Schema.Array(Shared) },
+  Start: { port: Schema.Number },
+  Started: {},
+  Stop: { port: Schema.Number },
+  Copy: { port: Schema.Number },
+  Copied: { port: Schema.Number },
   // share
   GotAccess: { access: Schema.NullOr(Access), said: Schema.String },
   LoginTyped: { value: Schema.String },
@@ -106,11 +126,11 @@ type Message = typeof Message.Type;
 
 const NEED = { invite: 'invited you to', review: 'asks for your review:', assigned: 'Assigned to you:', merge: 'wants to merge:' };
 const ROLE: Record<string, string> = { admin: 'Admin', maintain: 'Can edit', push: 'Can edit', write: 'Can edit', triage: 'Can view', pull: 'Can view', read: 'Can view' };
-const BUTTON: Record<Panel, string> = { updates: 'gs-bell', share: 'gs-share', publish: 'gs-publish' };
+const BUTTON: Record<Panel, string> = { updates: 'gs-bell', preview: 'gs-preview', share: 'gs-share', publish: 'gs-publish' };
 const PUBLIC = 'public', PRIVATE = 'private';
 
 export function corner(container: HTMLElement, deps: Deps) {
-  const { owner, repo, note, publishing } = deps;
+  const { owner, repo, note, publishing, preview } = deps;
   const here = `owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`;
   const SEEN = `gitshort-seen ${owner}/${repo}`.toLowerCase();
   // Of this browser. The first look starts it, so old commits never count.
@@ -139,6 +159,13 @@ export function corner(container: HTMLElement, deps: Deps) {
   const LoadIfDue = Command.define('LoadIfDue', { messages: [Message.GotNews, Message.Failed, Message.Done], execute: Effect.suspend(() => trying('updates', async () => (document.hidden || Date.now() - asked < EVERY ? Message.Done() : news()))) });
   const Seen = Command.define('Seen', { args: { at: Schema.String }, messages: [Message.Done], execute: ({ at }) => Effect.sync(() => { try { localStorage.setItem(SEEN, at); } catch {} return Message.Done(); }) });
   const Reply = Command.define('Reply', { args: { invitation: Schema.Number, yes: Schema.Boolean }, messages: [Message.GotNews, Message.Failed], execute: (body) => trying('updates', async () => { await deps.post('reply', body); return news(); }) });
+  const FindApps = Command.define('FindApps', { args: { round: Schema.Number, wait: Schema.Number }, messages: [Message.GotApps, Message.Failed], execute: ({ round, wait }) => trying('preview', async () => { await new Promise((done) => setTimeout(done, wait)); return Message.GotApps({ round, apps: (await preview?.running()) ?? [] }); }) });
+  const StartPreview = Command.define('StartPreview', { args: { port: Schema.Number }, messages: [Message.Started, Message.Failed], execute: ({ port }) => trying('preview', async () => { await preview?.start(port); return Message.Started(); }) });
+  const StopPreview = Command.define('StopPreview', { args: { port: Schema.Number }, messages: [Message.Done], execute: ({ port }) => Effect.sync(() => { preview?.stop(port); return Message.Done(); }) });
+  const CopyLink = Command.define('CopyLink', { args: { port: Schema.Number, url: Schema.String }, messages: [Message.Copied, Message.Done], execute: ({ port, url }) => Effect.promise(async () => {
+    try { await navigator.clipboard.writeText(url); return Message.Copied({ port }); }
+    catch { const field = document.getElementById(`gs-link-${port}`); if (field instanceof HTMLInputElement) { field.focus(); field.select(); } return Message.Done(); }
+  }) });
   const LoadAccess = Command.define('LoadAccess', { messages: [Message.GotAccess, Message.Failed], execute: Effect.suspend(() => trying('share', async () => Message.GotAccess({ access: await access(), said: '' }))) });
   const Change = Command.define('Change', {
     args: { path: Schema.String, body: Schema.Unknown, said: Schema.String, waits: Schema.String },
@@ -177,15 +204,16 @@ export function corner(container: HTMLElement, deps: Deps) {
       (stop) => Effect.sync(() => stop.abort()),
     ));
   /** While the corner is there: the bar makes room for it, updates are asked for, and the sign-in window is heard. */
-  const Bar = Mount.defineStream('Bar', { messages: [Message.Due, Message.Known, Message.Done], execute: ({ element }) => listening((tell, bar, signal) => {
+  const Bar = Mount.defineStream('Bar', { messages: [Message.Due, Message.Known, Message.SharedNow, Message.Done], execute: ({ element }) => listening((tell, bar, signal) => {
     const size = new ResizeObserver(() => document.documentElement.style.setProperty('--gs-bar', `${bar.offsetWidth + 14}px`));
     size.observe(bar);
     const every = setInterval(() => tell(Message.Due()), 15_000);
     document.addEventListener('visibilitychange', () => tell(Message.Due()), { signal });
     const room = new BroadcastChannel('gitshort-github');
     room.onmessage = async () => tell(Message.Known({ me: ((await deps.get('me').catch(() => ({}))) ?? {}) as Me, changed: true }));
-    signal.addEventListener('abort', () => { size.disconnect(); clearInterval(every); room.close(); });
-  })(element) as Stream.Stream<typeof Message.Due.Type | typeof Message.Known.Type | typeof Message.Done.Type> });
+    const unwatch = preview?.watch((shared) => tell(Message.SharedNow({ shared })));
+    signal.addEventListener('abort', () => { unwatch?.(); size.disconnect(); clearInterval(every); room.close(); });
+  })(element) as Stream.Stream<typeof Message.Due.Type | typeof Message.Known.Type | typeof Message.SharedNow.Type | typeof Message.Done.Type> });
   /** While a panel is open: it has the focus, and a click elsewhere or Escape closes it. */
   const Opened = Mount.defineStream('Opened', { messages: [Message.Closed, Message.Done], execute: ({ element }) => listening((tell, panel, signal) => {
     panel.focus();
@@ -214,6 +242,7 @@ export function corner(container: HTMLElement, deps: Deps) {
   /** Draws a panel from its start, as it opens or is tried again. */
   function enter(model: Model, panel: Panel): Next {
     const m: Model = { ...model, open: panel, problem: null, signing: null, said: null, sure: '', wants: null };
+    if (panel === 'preview') return { model: { ...m, copied: 0, round: m.round + 1 }, commands: [FindApps({ round: m.round + 1, wait: 0 })] };
     if (!m.me.login) return { model: { ...m, step: sending(m) ? m.step : 'menu' }, commands: [Who({ changed: false, me: m.me })] };
     if (panel === 'updates') { const l = looked({ ...m, since: m.seen }); return { model: l.model, commands: [...(l.commands ?? []), LoadNews({ force: !m.news })] }; }
     if (panel === 'share') return { model: m, commands: [LoadAccess()] };
@@ -263,6 +292,15 @@ export function corner(container: HTMLElement, deps: Deps) {
         return m.replying ? { model: l.model, commands: [...(l.commands ?? []), LoadAccess()] } : l;
       }
       case 'Replied': return { model: { ...m, replying: true }, commands: [Reply({ invitation: message.invitation, yes: message.yes })] };
+
+      // While the panel is open it looks on: an app may still be starting.
+      case 'GotApps': return message.round !== m.round ? { model: m } : { model: { ...m, apps: message.apps }, commands: m.open === 'preview' ? [FindApps({ round: m.round, wait: 2500 })] : [] };
+      case 'SharedNow': return { model: { ...m, shared: message.shared } };
+      case 'Start': return { model: { ...m, problem: null, copied: 0 }, commands: [StartPreview({ port: message.port })] };
+      case 'Started': return { model: m };
+      case 'Stop': return { model: { ...m, copied: 0 }, commands: [StopPreview({ port: message.port })] };
+      case 'Copy': { const it = m.shared.find((s) => s.port === message.port); return { model: m, commands: it?.url ? [CopyLink({ port: it.port, url: it.url })] : [] }; }
+      case 'Copied': return { model: { ...m, copied: message.port } };
 
       case 'GotAccess': {
         if (!m.me.login) return { model: m };
@@ -363,12 +401,39 @@ export function corner(container: HTMLElement, deps: Deps) {
     ];
   }
 
+  const STATE = { starting: 'Making a link…', live: 'Live now', away: 'Connection lost. Trying again…' };
+  function previews(m: Model, h: H): (Html | null)[] {
+    if (m.problem?.panel === 'preview') return oops(h, 'preview', m.problem.error);
+    const found = m.apps ?? [];
+    // One that is shared stays in the list when its app stops: its link still has to be stopped.
+    const apps = [...m.shared.filter((s) => !found.some((a) => a.port === s.port)).map((s): App => ({ port: s.port, title: '' })), ...found];
+    const one = (a: App) => {
+      const it = m.shared.find((s) => s.port === a.port), name = a.title || `localhost:${a.port}`;
+      const end = !it ? act(h, 'Create link', Message.Start({ port: a.port }), { label: `Create a link to ${name}` }) : act(h, 'Stop', Message.Stop({ port: a.port }), { variant: 'ghost', label: `Stop sharing ${name}` });
+      return h.section([h.Key(`app ${a.port}`), h.Class('flex flex-col gap-2')], [
+        h.div([h.Class('flex items-center gap-2.5')], [
+          it ? h.span([h.Class(`size-2 shrink-0 rounded-full ${it.state === 'live' ? 'bg-[#30a46c]' : 'bg-[color:var(--fluid-accent)]'}`), h.AriaHidden(true)], []) : null,
+          what(h, [name], it ? `${STATE[it.state]}${a.title ? ` · localhost:${a.port}` : ''}` : a.title ? `localhost:${a.port}` : 'Only you can see it'), end]),
+        it?.url ? Input.view({ id: `gs-link-${a.port}`, size: 'compact', value: it.url, readOnly: true, ariaLabel: `Link to ${name}` }, h) : null,
+        it?.url ? acts(h, act(h, m.copied === a.port ? 'Copied' : 'Copy link', Message.Copy({ port: a.port })), out(h, 'Open', it.url, false)) : null,
+      ]);
+    };
+    return [
+      words(h, 'Let friends try your running app. They open a link in their browser, with no account and nothing to install.'),
+      ...apps.map(one),
+      m.apps === null ? words(h, 'Looking for running apps…') : apps.length ? null : words(h, 'No app is running yet. Start yours, or ask your agent to, and it shows here.'),
+      apps.length ? words(h, 'The link works only while this GitShort tab is open and you are online. Anyone who has it can use the app.') : null,
+      h.div([h.Class('flex items-center justify-between gap-2 border-0 border-t border-solid border-border pt-3')], [
+        h.span([h.Class('text-caption text-muted-foreground')], ['Want someone to change the code with you?']), act(h, 'Invite', Message.Toggled({ panel: 'share' }), { variant: 'ghost' })]),
+    ];
+  }
+
   function share(m: Model, h: H): (Html | null)[] {
-    const first = before(m, h, 'share', 'Sign in to invite people and choose who sees the repository.');
+    const first = before(m, h, 'share', 'Invite people to work on the code with you. Sign in to choose who has access and who sees the repository.');
     if (first) return first;
     if (!m.asked) return [words(h, 'Asking GitHub…')];
     const it = m.access;
-    if (!it) return [words(h, `${owner}/${repo} is not yours, so only its owners can invite people to it. Publish your changes first: that makes your own copy, which you can share.`)];
+    if (!it) return [words(h, `${owner}/${repo} is not yours, so only its owners can invite people to it. Publish your changes first: that makes your own copy, which you can invite people to.`)];
     const me = m.me.login!.toLowerCase(), off = m.changing;
     const sure = (key: string, text: string, message: Message) => act(h, m.sure === key ? `${text}?` : text, m.sure === key ? message : Message.Asked({ key }), { variant: m.sure === key ? 'destructive' : 'ghost', disabled: off });
     const row = (key: string, p: Person, role: string, end: Html | null) => h.div([h.Key(key), h.Class('flex items-center gap-2.5 py-1')], [face(h, p), what(h, [p.login ?? 'Someone'], role), end]);
@@ -448,7 +513,8 @@ export function corner(container: HTMLElement, deps: Deps) {
   function title(m: Model, panel: Panel) {
     if (m.signing?.panel === panel) return 'Sign in with GitHub';
     if (panel === 'updates') return 'Updates';
-    if (panel === 'share') return m.access && !m.problem ? `Share ${m.access.owner}/${m.access.repo}` : 'Share';
+    if (panel === 'preview') return 'Live preview';
+    if (panel === 'share') return m.access && !m.problem ? `Invite to ${m.access.owner}/${m.access.repo}` : 'Invite people';
     return m.problem?.panel === 'publish' ? 'Not published' : sending(m) ? 'Publishing…' : m.step === 'done' ? 'Published' : 'Publish to GitHub';
   }
 
@@ -465,13 +531,16 @@ export function corner(container: HTMLElement, deps: Deps) {
           ] }, h),
           count ? h.span([h.Class('pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-[#e5484d]'), h.AriaHidden(true)], []) : null,
         ]),
-        h.div([h.Key('share')], [Button.view({ ...opener('share'), variant: 'secondary', size: 'compact', children: ['Share'] }, h)]),
+        preview ? h.div([h.Key('preview')], [Button.view({ ...opener('preview'), variant: 'secondary', size: 'compact', children: [
+          m.shared.length ? h.span([h.Class(`mr-1.5 inline-block size-1.5 rounded-full ${m.shared.some((s) => s.state === 'live') ? 'bg-[#30a46c]' : 'bg-[color:var(--fluid-accent)]'}`), h.AriaHidden(true)], []) : null,
+          m.shared.some((s) => s.state === 'live') ? 'Preview is live' : 'Live preview'] }, h)]) : null,
+        h.div([h.Key('share')], [Button.view({ ...opener('share'), variant: 'secondary', size: 'compact', children: ['Invite'] }, h)]),
         h.div([h.Key('publish')], [Button.view({ ...opener('publish'), size: 'compact', children: [sending(m) ? 'Publishing…' : 'Publish'] }, h)]),
       ]),
       m.open ? h.div([
         h.Key(m.open), h.Id('gs-panel'), h.Role('dialog'), h.AriaLabel(title(m, m.open)), h.Tabindex(-1), h.OnMount(Opened()),
         h.Class('gs-in fixed top-10 right-2 z-41 flex max-h-[calc(100vh-56px)] w-[min(360px,calc(100vw-16px))] flex-col gap-4 overflow-auto rounded-2xl bg-surface-5 p-4 text-foreground shadow-surface-5 outline-none'),
-      ], [h.h2([h.Class('m-0 text-subtitle font-semibold [overflow-wrap:anywhere]')], [title(m, m.open)]), ...(m.open === 'updates' ? updates(m, h) : m.open === 'share' ? share(m, h) : publish(m, h))]) : null,
+      ], [h.h2([h.Class('m-0 text-subtitle font-semibold [overflow-wrap:anywhere]')], [title(m, m.open)]), ...(m.open === 'updates' ? updates(m, h) : m.open === 'preview' ? previews(m, h) : m.open === 'share' ? share(m, h) : publish(m, h))]) : null,
     ]);
   }
 
@@ -480,7 +549,7 @@ export function corner(container: HTMLElement, deps: Deps) {
     Model, container, update, view,
     init: (): Next => ({
       model: {
-        me: {}, known: false, open: null, signing: null, problem: null, news: null, seen: seenBefore(), since: '', replying: false, access: null, asked: false, changing: false, said: null,
+        me: {}, known: false, open: null, signing: null, problem: null, news: null, seen: seenBefore(), since: '', replying: false, apps: null, round: 0, shared: preview?.list() ?? [], copied: 0, access: null, asked: false, changing: false, said: null,
         login: '', role: 'push', roles: Tabs.init({ id: 'gs-roles' }), sees: Tabs.init({ id: 'gs-sees' }), wants: null, sure: '', step: 'menu', look: null, hidden: false, hiding: Tabs.init({ id: 'gs-hiding' }), files: [], branch: '', message: '', target: null,
       },
       commands: [Who({ changed: false, me: {} })],

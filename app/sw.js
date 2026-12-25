@@ -7,6 +7,14 @@ self.addEventListener("fetch", (event) => {
   if (own ? url.pathname.startsWith("/__gitshort/") : !(url.protocol === "http:" && LOCAL.test(url.hostname))) return;
   event.respondWith(fromVM(event, url, own));
 });
+/** The frames in the open GitShort tab, which have the VM. */
+const framesOf = async () => (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((c) => new URL(c.url).pathname === "/__gitshort/");
+// A WebSocket of an app's page in a tab of its own (page.js).
+self.addEventListener("message", (event) => {
+  const asked = event.data?.appSocket, port = event.ports[0];
+  if (!asked || !port) return;
+  event.waitUntil(framesOf().then(([frame]) => frame ? frame.postMessage({ appSocket: asked }, [port]) : port.postMessage({ close: { code: 1006, reason: "", wasClean: false }, failed: true })));
+});
 
 const escape = (s) => String(s).replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`);
 /** Said in the frame while nothing answers: it looks again by itself, as a server may still be starting. */
@@ -16,7 +24,7 @@ const EMBED = { "cross-origin-embedder-policy": "credentialless", "cross-origin-
 
 async function fromVM(event, url, own) {
   const { request } = event, page = request.mode === "navigate";
-  const shells = (await self.clients.matchAll({ type: "window", includeUncontrolled: true })).filter((c) => new URL(c.url).pathname === "/__gitshort/");
+  const shells = await framesOf();
   const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
   const cookies = (await self.cookieStore?.getAll().catch(() => []) ?? []).map((c) => [c.name, c.value]);
   const from = request.referrer.startsWith(`${location.origin}/`) && !request.referrer.includes("/__gitshort/") ? request.referrer.slice(location.origin.length) : undefined;
@@ -26,7 +34,7 @@ async function fromVM(event, url, own) {
   return new Promise((resolve) => {
     let into, port;
     const no = (why) => { resolve(page ? waiting(why) : new Response(why, { status: 502, headers: EMBED })); finish(); };
-    const none = setTimeout(() => no("GitShort does not answer. Reload its page."), 5000);
+    const none = setTimeout(() => no(shells.length ? "GitShort does not answer. Reload its page." : "This works while the app is open in GitShort. To show it to someone else, use Live preview there."), 5000);
     const stream = new ReadableStream({
       start: (c) => { into = c; },
       pull: () => port?.postMessage("more"),

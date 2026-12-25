@@ -5,7 +5,7 @@ const app = document.getElementById("app");
 const up = (data, move = []) => parent.postMessage({ gitshort: data }, HOME, move);
 
 // From sw.js, and from page.js in the app: each brings the port its answer goes to.
-navigator.serviceWorker.addEventListener("message", ({ data, ports }) => { if (data?.appFetch) up({ fetch: data.appFetch }, [ports[0]]); });
+navigator.serviceWorker.addEventListener("message", ({ data, ports }) => { if (data?.appFetch) up({ fetch: data.appFetch }, [ports[0]]); else if (data?.appSocket) up({ socket: data.appSocket }, [ports[0]]); });
 navigator.serviceWorker.startMessages();
 window.gitshortSocket = (asked, port) => up({ socket: asked }, [port]);
 

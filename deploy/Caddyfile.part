@@ -12,3 +12,9 @@ app1.gitshort.com, app2.gitshort.com, app3.gitshort.com, app4.gitshort.com {
 	encode zstd gzip
 	reverse_proxy gitshort:8080
 }
+
+# Live previews (SHARE_DOMAIN). Cloudflare in front has the certificate browsers see; this one is only between the two.
+*.gitshort.com {
+	tls internal
+	reverse_proxy gitshort:8080
+}
