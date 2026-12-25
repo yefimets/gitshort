@@ -13,8 +13,9 @@ app1.gitshort.com, app2.gitshort.com, app3.gitshort.com, app4.gitshort.com {
 	reverse_proxy gitshort:8080
 }
 
-# Live previews (SHARE_DOMAIN). Cloudflare in front has the certificate browsers see; this one is only between the two.
+# Live previews (SHARE_DOMAIN). Caddy uses this certificate for app1 and www too, so Cloudflare in front must trust it:
+# in its strict mode that is an Origin Certificate for gitshort.com and *.gitshort.com, kept in Caddy's own volume.
 *.gitshort.com {
-	tls internal
+	tls /data/gitshort/origin.pem /data/gitshort/key.pem
 	reverse_proxy gitshort:8080
 }

@@ -14,7 +14,7 @@ services:
     pids_limit: 256
     restart: unless-stopped
     env_file: .env
-    environment: { LISTEN: 0.0.0.0, PORT: "8080", PUBLIC_ORIGIN: "https://gitshort.com", BEHIND_PROXY: "1", NODE_ENV: production }
+    environment: { LISTEN: 0.0.0.0, PORT: "8080", PUBLIC_ORIGIN: "https://gitshort.com", BEHIND_PROXY: cloudflare, NODE_ENV: production }
     volumes: ["..:/app:ro"]
     networks: [web]
     logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
