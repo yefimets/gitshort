@@ -14,9 +14,10 @@ import { Access, Changed, Look, Me, News, Problem, Target, ago, problem, type Ne
 
 type Git = Readonly<{
   look: () => Promise<Look>;
-  target: () => Promise<Target>;
+  hidden: () => Promise<boolean>;
+  target: (hidden: boolean, workflows: boolean) => Promise<Target>;
   commit: (me: Me, name: string, message: string, paths: readonly string[]) => Promise<unknown>;
-  push: (to: Target, name: string) => Promise<void>;
+  push: (to: Target, name: string, base: string) => Promise<void>;
 }>;
 export type Deps = Readonly<{
   owner: string; repo: string;
@@ -56,6 +57,8 @@ const Model = Schema.Struct({
   sure: Schema.String, // who a second click removes
   step: Step,
   look: Schema.NullOr(Look),
+  hidden: Schema.Boolean, // to a private copy, not the public fork
+  hiding: Tabs.Model,
   files: Schema.Array(Changed),
   branch: Schema.String,
   message: Schema.String,
@@ -93,6 +96,7 @@ const Message = defineMessageUnion({
   BranchTyped: { value: Schema.String },
   MessageTyped: { value: Schema.String },
   Ticked: { path: Schema.String, on: Schema.Boolean },
+  Hiding: { message: Tabs.Message },
   Submitted: {},
   Targeted: { target: Target },
   Committed: {},
@@ -121,7 +125,7 @@ export function corner(container: HTMLElement, deps: Deps) {
     note(`[${panel}] ${what.message}`);
     return Message.Failed({ panel, error: what });
   }));
-  const access = async () => { const it = (await deps.get(`access?${here}`)) as Partial<Access>; return it.repo ? (it as Access) : null; };
+  const access = async () => { const it = (await deps.get(`access?${here}${(await publishing.hidden().catch(() => false)) ? '&private' : ''}`)) as Partial<Access>; return it.repo ? (it as Access) : null; };
   const news = async () => {
     asked = Date.now();
     const got = (await deps.get(`updates?${here}`)) as News;
@@ -150,9 +154,14 @@ export function corner(container: HTMLElement, deps: Deps) {
   }) });
   const Logout = Command.define('Logout', { messages: [Message.Known], execute: Effect.promise(async () => { await deps.post('logout', {}).catch(() => {}); return Message.Known({ me: {}, changed: true }); }) });
   const LookAt = Command.define('LookAt', { messages: [Message.GotLook, Message.Failed], execute: Effect.suspend(() => trying('publish', async () => Message.GotLook({ look: await publishing.look() }))) });
-  const FindTarget = Command.define('FindTarget', { messages: [Message.Targeted, Message.Failed], execute: Effect.suspend(() => trying('publish', async () => Message.Targeted({ target: await publishing.target() }))) });
+  const FindTarget = Command.define('FindTarget', { args: { hidden: Schema.Boolean, workflows: Schema.Boolean }, messages: [Message.Targeted, Message.Failed], execute: ({ hidden, workflows }) => trying('publish', async () => {
+    const target = await publishing.target(hidden, workflows);
+    // Never sent where others see it when private was asked.
+    if (hidden && !target.private) throw new Error('GitHub gave no private repository, so nothing was sent.');
+    return Message.Targeted({ target });
+  }) });
   const Save = Command.define('Save', { args: { me: Me, name: Schema.String, message: Schema.String, paths: Schema.Array(Schema.String) }, messages: [Message.Committed, Message.Failed], execute: ({ me, name, message, paths }) => trying('publish', async () => { await publishing.commit(me, name, message, paths); return Message.Committed(); }) });
-  const Push = Command.define('Push', { args: { target: Target, name: Schema.String }, messages: [Message.Pushed, Message.Failed], execute: ({ target, name }) => trying('publish', async () => { await publishing.push(target, name); return Message.Pushed(); }) });
+  const Push = Command.define('Push', { args: { target: Target, name: Schema.String, base: Schema.String }, messages: [Message.Pushed, Message.Failed], execute: ({ target, name, base }) => trying('publish', async () => { await publishing.push(target, name, base); return Message.Pushed(); }) });
   const Focus = Command.define('Focus', { args: { id: Schema.String }, messages: [Message.Done], execute: ({ id }) => Effect.promise(async () => {
     // What is focused may only be drawn by the next frame.
     await new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 100); });
@@ -196,6 +205,7 @@ export function corner(container: HTMLElement, deps: Deps) {
   // ---- update -----------------------------------------------------------------------------
 
   type Next = Update.Return<Model, Message>;
+  const own = (m: Model) => m.me.login?.toLowerCase() === owner.toLowerCase();
   const sending = (m: Model) => m.step === 'target' || m.step === 'commit' || m.step === 'push';
   const newest = (m: Model) => m.news?.commits.reduce((at, c) => (c.at > at ? c.at : at), m.seen) ?? m.seen;
   /** What is on screen is no longer new. */
@@ -278,19 +288,20 @@ export function corner(container: HTMLElement, deps: Deps) {
       case 'Confirmed': return m.wants === null ? { model: m } : change(m, 'visibility', { private: m.wants }, `The repository is ${m.wants ? 'private' : 'public'} now.`);
 
       case 'GotLook': return m.step !== 'looking' ? { model: m } : {
-        model: { ...m, step: 'form', look: message.look, files: message.look.files, branch: message.look.name, message: `Update ${repo}` },
+        model: { ...m, step: 'form', look: message.look, hidden: !own(m) && (m.hidden || message.look.private), files: message.look.files, branch: message.look.name, message: `Update ${repo}` },
         commands: m.open === 'publish' ? [Focus({ id: 'gs-branch' })] : [],
       };
       case 'BranchTyped': return { model: { ...m, branch: message.value } };
       case 'MessageTyped': return { model: { ...m, message: message.value } };
       case 'Ticked': return { model: { ...m, files: m.files.map((f) => (f.path === message.path ? { ...f, on: message.on } : f)) } };
+      case 'Hiding': { const r = Tabs.update(m.hiding, message.message), to = r.outMessage?.value; return { model: { ...m, hiding: r.model, hidden: to === undefined ? m.hidden : to === PRIVATE }, commands: mapped(r.commands, (message: Tabs.Message) => Message.Hiding({ message })) }; }
       case 'Submitted': {
         const any = m.files.some((f) => f.on);
         if (m.step !== 'form' || !m.branch.trim() || (any && !m.message.trim()) || (!any && !m.look?.ahead)) return { model: m };
-        return { model: { ...m, step: 'target', target: null }, commands: [FindTarget()] };
+        return { model: { ...m, step: 'target', target: null }, commands: [FindTarget({ hidden: m.hidden && !own(m), workflows: !!m.look?.workflows })] };
       }
       case 'Targeted': return { model: { ...m, step: 'commit', target: message.target }, commands: [Save({ me: m.me, name: m.branch.trim(), message: m.message.trim(), paths: m.files.filter((f) => f.on).map((f) => f.path) })] };
-      case 'Committed': return m.target ? { model: { ...m, step: 'push' }, commands: [Push({ target: m.target, name: m.branch.trim() })] } : { model: m };
+      case 'Committed': return m.target ? { model: { ...m, step: 'push' }, commands: [Push({ target: m.target, name: m.branch.trim(), base: m.look?.base ?? '' })] } : { model: m };
       case 'Pushed': return { model: { ...m, step: 'done', open: 'publish', problem: null, signing: null }, commands: [LoadAccess()] };
     }
   }
@@ -393,11 +404,11 @@ export function corner(container: HTMLElement, deps: Deps) {
   }
 
   function publish(m: Model, h: H): (Html | null)[] {
-    const mine = m.me.login?.toLowerCase() === owner.toLowerCase();
+    const mine = own(m);
     if (m.signing?.panel === 'publish') return signingIn(m, h, m.signing);
     if (m.problem?.panel === 'publish') return oops(h, 'publish', m.problem.error);
     if (m.step === 'menu' || m.step === 'failed') return [
-      words(h, m.me.login ? `Your changes go to a branch of ${mine ? 'your repository' : 'your fork'}, as ${m.me.login}.` : 'Sign in, and your changes go to your own fork.'),
+      words(h, m.me.login ? `Your changes go to a branch of ${mine ? 'your repository' : 'your own copy'}, as ${m.me.login}.` : 'Sign in, and your changes go to your own copy.'),
       acts(h, act(h, 'Publish to GitHub', m.me.login ? Message.Again({ panel: 'publish' }) : Message.SignIn({ panel: 'publish', needs: '' }))),
     ];
     if (m.step === 'looking') return [words(h, 'Looking at your changes…')];
@@ -406,8 +417,8 @@ export function corner(container: HTMLElement, deps: Deps) {
     if (m.step === 'done' && to) {
       const path = (b: string) => b.split('/').map(encodeURIComponent).join('/'), base = m.look?.base ?? '';
       const compare = `https://github.com/${owner}/${repo}/compare/${path(base)}...${to.fork ? `${to.owner}:${to.repo}:` : ''}${path(name)}?expand=1`;
-      return [words(h, `Your changes are on the branch "${name}" of ${to.owner}/${to.repo}.`),
-        acts(h, out(h, 'Open on GitHub', `https://github.com/${to.owner}/${to.repo}/tree/${path(name)}`, true), name !== base || to.fork ? out(h, 'Propose them (pull request)', compare, false) : null)];
+      return [words(h, `Your changes are on the branch "${name}" of ${to.owner}/${to.repo}.${to.private ? ' Only you and people you invite can see it.' : ''}`),
+        acts(h, out(h, 'Open on GitHub', `https://github.com/${to.owner}/${to.repo}/tree/${path(name)}`, true), !to.private && (name !== base || to.fork) ? out(h, 'Propose them (pull request)', compare, false) : null)];
     }
     const { files } = m, ahead = m.look?.ahead ?? 0, on = files.filter((f) => f.on).length;
     const who = h.div([h.Class('flex items-center justify-between gap-2 text-caption text-muted-foreground')], [h.span([], [`Signed in as ${m.me.login}`]), act(h, 'Sign out', Message.SignOut(), { variant: 'ghost' })]);
@@ -423,7 +434,13 @@ export function corner(container: HTMLElement, deps: Deps) {
         ]))),
       ]) : null,
       ahead ? words(h, `${ahead} ${ahead === 1 ? 'commit' : 'commits'} already made here ${ahead === 1 ? 'goes' : 'go'} too.`) : null,
-      words(h, `Goes to ${mine ? `${owner}/${repo}` : `your fork of ${owner}/${repo}`}. Anyone who can see it there can see these files. Installed packages and caches stay here.`),
+      mine ? null : h.section([h.Class('flex flex-col gap-2')], [
+        small(h, 'Who sees it'),
+        h.submodel({ slotId: 'hiding', model: m.hiding, view: Tabs.view, toParentMessage: (message) => Message.Hiding({ message }), viewInputs: { label: 'Who sees what you publish', size: 'compact', value: m.hidden ? PRIVATE : PUBLIC, items: [{ value: PUBLIC, label: 'Public' }, { value: PRIVATE, label: 'Private' }] } }),
+      ]),
+      words(h, mine ? `Goes to ${owner}/${repo}. Anyone who can see it there can see these files. Installed packages and caches stay here.`
+        : m.hidden ? `Goes to a private copy of ${owner}/${repo} in your account. Only you and people you invite can see it. It has the files and your commits, not the older history, and you cannot open a pull request from it.`
+          : `Goes to your fork of ${owner}/${repo}. Anyone can see it, and you can propose your changes to the original. Installed packages and caches stay here.`),
       acts(h, Button.view({ type: 'submit', size: 'compact', children: ['Publish'], disabled: !on && !ahead }, h)),
     ])];
   }
@@ -464,7 +481,7 @@ export function corner(container: HTMLElement, deps: Deps) {
     init: (): Next => ({
       model: {
         me: {}, known: false, open: null, signing: null, problem: null, news: null, seen: seenBefore(), since: '', replying: false, access: null, asked: false, changing: false, said: null,
-        login: '', role: 'push', roles: Tabs.init({ id: 'gs-roles' }), sees: Tabs.init({ id: 'gs-sees' }), wants: null, sure: '', step: 'menu', look: null, files: [], branch: '', message: '', target: null,
+        login: '', role: 'push', roles: Tabs.init({ id: 'gs-roles' }), sees: Tabs.init({ id: 'gs-sees' }), wants: null, sure: '', step: 'menu', look: null, hidden: false, hiding: Tabs.init({ id: 'gs-hiding' }), files: [], branch: '', message: '', target: null,
       },
       commands: [Who({ changed: false, me: {} })],
     }),

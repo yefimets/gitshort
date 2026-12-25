@@ -22,7 +22,7 @@ Banda's theme has the same names as Fluid's, so `ui/scope.ts` puts all CSS of th
 
 ## GitHub: updates, Share and Publish
 
-The Publish button (the IDE's top right corner) puts a visitor's changes on a branch of their own fork, or of the repository itself when it is theirs. Beside it, in place of Banda's clock and bell:
+The Publish button (the IDE's top right corner) puts a visitor's changes on a branch of their own fork, or of the repository itself when it is theirs. For someone else's repository they can choose Private: GitHub keeps a fork of a public repository public, so their changes then go to a private repository of its own (`<name>-private`), with the files as they were opened and their commits, not the older history. Beside it, in place of Banda's clock and bell:
 
 - **Updates**: what waits for the visitor (invitations, reviews, pull requests to merge, what is assigned to them) and the last commits of others.
 - **Share**: who has access, inviting and removing people, and the public/private switch. For someone else's repository it is about the visitor's own fork.

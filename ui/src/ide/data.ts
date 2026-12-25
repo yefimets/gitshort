@@ -21,9 +21,9 @@ export const Access = Schema.Struct({
 export type Access = typeof Access.Type;
 
 export const Changed = Schema.Struct({ path: Schema.String, how: Schema.String, on: Schema.Boolean });
-export const Look = Schema.Struct({ base: Schema.String, name: Schema.String, ahead: Schema.Number, files: Schema.Array(Changed) });
+export const Look = Schema.Struct({ base: Schema.String, name: Schema.String, ahead: Schema.Number, workflows: Schema.Boolean, private: Schema.Boolean, files: Schema.Array(Changed) });
 export type Look = typeof Look.Type;
-export const Target = Schema.Struct({ owner: Schema.String, repo: Schema.String, fork: Schema.Boolean });
+export const Target = Schema.Struct({ owner: Schema.String, repo: Schema.String, fork: Schema.Boolean, private: Schema.Boolean });
 export type Target = typeof Target.Type;
 
 export const Problem = Schema.Struct({ message: Schema.String, status: Schema.optional(Schema.Number), needs: Schema.optional(Schema.String) });

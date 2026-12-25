@@ -23,6 +23,7 @@ export function publishing({ vm, dir, owner, repo, branch, note }) {
   async function look() {
     const out = await git(`G=$(git rev-parse --git-dir)
 for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do [ ! -e "$G/$f" ] || { echo "Git is in the middle of a merge or rebase. Finish it first, or ask your agent to." >&2; exit 1; }; done
+[ ! -d .github/workflows ] && echo || echo yes
 git symbolic-ref -q --short HEAD || echo
 git symbolic-ref -q --short refs/remotes/origin/HEAD || echo
 git rev-list --count HEAD --not --remotes=origin
@@ -30,13 +31,13 @@ git for-each-ref --format='%(refname:lstrip=2)' refs/heads | tr '\\n' ' '; echo
 git status --porcelain=v1 -z --no-renames -uno
 # Each new file by its name: a folder's name would hide a key in it.
 git ls-files -z --others --exclude-standard ${INSTALLED} | sed -z 's/^/?? /'`);
-    const [now, head, ahead, names, ...rest] = out.split("\n");
+    const [workflows, now, head, ahead, names, ...rest] = out.split("\n");
     const base = branch ?? (head.replace(/^origin\//, "") || now);
     const files = rest.join("\n").split("\0").filter(Boolean).map((line) => ({ path: line.slice(3), how: line.startsWith("??") ? "new" : line.slice(0, 2).includes("D") ? "deleted" : line[0] === "A" ? "new" : "changed" }));
     const taken = new Set(names.split(" ")), day = `gitshort-${new Date().toISOString().slice(0, 10)}`;
     let name = now && now !== base ? now : day;
     for (let i = 2; name !== now && taken.has(name); i++) name = `${day}-${i}`;
-    return { base, files, ahead: Number(ahead), name };
+    return { base, files, ahead: Number(ahead), name, workflows: workflows === "yes" };
   }
 
   /** Commits the ticked files on the branch, which becomes the one checked out. */
@@ -54,12 +55,12 @@ git diff --cached --quiet || git commit -q --no-verify -m "$MESSAGE"`, {
   }, paths.join("\0"));
 
   /** One push, as git's own HTTPS helper does it (git-send-pack --stateless-rpc), its two requests carried by this page. */
-  async function push(to, name) {
+  async function push(to, name, from = `refs/heads/${name}`) {
     const road = `push?repo=${encodeURIComponent(to.repo)}`;
     const told = new Uint8Array(await (await call(road)).arrayBuffer());
     // The answer starts with the service's name and a flush; git wants what follows.
     const first = parseInt(new TextDecoder().decode(told.subarray(0, 4)), 16);
-    const run = await vm.spawn("git", ["send-pack", "--stateless-rpc", "--thin", `https://github.com/${to.owner}/${to.repo}.git`, `refs/heads/${name}:refs/heads/${name}`], { pty: false, cwd: dir, env: { GIT_TERMINAL_PROMPT: "0" } });
+    const run = await vm.spawn("git", ["send-pack", "--stateless-rpc", "--thin", `https://github.com/${to.owner}/${to.repo}.git`, `${from}:refs/heads/${name}`], { pty: false, cwd: dir, env: { GIT_TERMINAL_PROMPT: "0" } });
     const said = new Response(run.stderr).text();
     const into = run.stdin.getWriter();
     await into.write(told.subarray(first + 4));
@@ -99,6 +100,22 @@ git diff --cached --quiet || git commit -q --no-verify -m "$MESSAGE"`, {
     }
   }
 
+  /** What a private copy gets on the branch: the files as they were opened, as one commit, and the Person's commits after it. Not the
+   * whole history: this clone does not have it, and a big one would not fit. Made again it is the same, so a later push goes on from it. */
+  const copied = async (name, base) => (await git(`FROM=$(git config gitshort.private-base || git merge-base "refs/heads/$NAME" "refs/remotes/origin/$BASE")
+git config gitshort.private-base "$FROM"
+D=$(git log -1 --format=%cI "$FROM")
+P=$(GIT_AUTHOR_NAME=GitShort GIT_AUTHOR_EMAIL=gitshort@users.noreply.github.com GIT_COMMITTER_NAME=GitShort GIT_COMMITTER_EMAIL=gitshort@users.noreply.github.com GIT_AUTHOR_DATE="$D" GIT_COMMITTER_DATE="$D" git commit-tree "$FROM^{tree}" -m "$SOURCE at $FROM")
+for C in $(git rev-list --reverse --first-parent "$FROM..refs/heads/$NAME"); do
+  export GIT_AUTHOR_NAME="$(git log -1 --format=%an $C)" GIT_AUTHOR_EMAIL="$(git log -1 --format=%ae $C)" GIT_AUTHOR_DATE="$(git log -1 --format=%aI $C)"
+  export GIT_COMMITTER_NAME="$(git log -1 --format=%cn $C)" GIT_COMMITTER_EMAIL="$(git log -1 --format=%ce $C)" GIT_COMMITTER_DATE="$(git log -1 --format=%cI $C)"
+  P=$(git log -1 --format=%B $C | git commit-tree "$C^{tree}" -p "$P")
+done
+echo "$P"`, { NAME: name, BASE: base, SOURCE: `${owner}/${repo}` })).trim();
+
+  /** Whether the last push went to a private copy: the next one does too, unless the Person says otherwise. */
+  const hidden = async () => (await git("git config --bool gitshort.private || true")).trim() === "true";
+
   /** So git here, and an agent, know where the branch went. */
   const remember = (to, name) => git(`R=origin
 if [ -n "$FORK" ]; then R=gitshort; git remote set-url $R "$URL" 2>/dev/null || git remote add $R "$URL"; fi
@@ -107,11 +124,18 @@ git config "branch.$NAME.remote" $R; git config "branch.$NAME.merge" "refs/heads
 
   return {
     /** What there is to publish; `on` is what is ticked at first. */
-    look: async () => { const seen = await look(); return { ...seen, files: seen.files.map((f) => ({ ...f, on: usual(f) })) }; },
-    target: () => post("target", { owner, repo }),
+    look: async () => { const seen = await look(); return { ...seen, private: await hidden(), files: seen.files.map((f) => ({ ...f, on: usual(f) })) }; },
+    hidden,
+    target: (secret, workflows) => post("target", { owner, repo, private: secret, workflows }),
     commit,
-    async push(to, name) {
+    async push(to, name, base) {
+      if (to.private) {
+        await push(to, name, await copied(name, base));
+        await git("git config gitshort.private true");
+        return;
+      }
       await push(to, name);
+      await git("git config gitshort.private false");
       await remember(to, name).catch((error) => note(`[publish] ${error.message}`));
     },
   };

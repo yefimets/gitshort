@@ -74,11 +74,19 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
   const face = (user) => ({ login: user?.login, avatar: user?.avatar_url });
   const told = (a, what) => wrong(a.status === 404 || a.status === 403 ? 403 : 502, `GitHub did not ${what}: ${a.body.errors?.[0]?.message ?? a.body.message ?? a.status}`);
 
-  /** The repository opened, and the one that is this visitor's to share: the same when they can push to it, else their fork, if there is one. */
-  async function homes(who, owner, repo) {
+  /** A private copy is a repository of its own, as GitHub keeps a fork of a public one public. Its description says what it is of. */
+  const copyName = (repo) => `${repo.slice(0, 92)}-private`, copyOf = (owner, repo) => `Copy of ${owner}/${repo}, made with GitShort`;
+  const isCopy = (r, owner, repo) => !!r && !r.fork && r.description?.toLowerCase() === copyOf(owner, repo).toLowerCase();
+
+  /** The repository opened, and the one that is this visitor's to share: the same when they can push to it, else their private copy where that is asked, else their fork, if there is one. */
+  async function homes(who, owner, repo, hidden) {
     const same = owner.toLowerCase() === who.login.toLowerCase();
     const [opened, fork] = await Promise.all([get(who, place(owner, repo)), same ? undefined : get(who, place(who.login, repo))]);
     const full = `${owner}/${repo}`.toLowerCase();
+    if (hidden && !opened?.permissions?.push) {
+      const copy = await get(who, place(who.login, copyName(repo)));
+      if (isCopy(copy, owner, repo)) return { opened, mine: copy };
+    }
     const theirs = fork?.fork && [fork.parent, fork.source].some((r) => r?.full_name?.toLowerCase() === full) ? fork : undefined;
     return { opened, mine: opened?.permissions?.push ? opened : theirs };
   }
@@ -86,7 +94,7 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
   async function access(q, r, u) {
     const who = me(q), owner = u.searchParams.get("owner") ?? "", repo = u.searchParams.get("repo") ?? "";
     place(owner, repo);
-    const { opened, mine } = await homes(who, owner, repo);
+    const { opened, mine } = await homes(who, owner, repo, u.searchParams.has("private"));
     // GitHub says "not found" of a private repository too, when the sign-in is for public ones only.
     if (!opened && !mine) throw wrong(404, `GitHub does not show you ${owner}/${repo}. If it is private, GitShort needs your permission for private repositories.`, undefined, who.scopes?.includes("repo") ? undefined : "repo");
     if (!mine) return answer(r, 200, {});
@@ -168,21 +176,44 @@ export function github({ id, secret, origin, seal, web = "https://github.com", a
     answer(r, 200, { needs: needs.sort(newest).slice(0, 20), commits: [...commits.values()].sort(newest).slice(0, 15) });
   }
 
-  /** Where this visitor's changes go: the repository itself when it is theirs, else their fork, made when there is none. */
+  /** GitHub answers before a new repository's git is there. */
+  async function ready(who, name, what) {
+    for (let i = 0; i < 20; i++) {
+      if ((await refs(who, name)).ok) return;
+      await new Promise((done) => setTimeout(done, 1500));
+    }
+    throw wrong(504, `GitHub is still making your ${what}. Try again in a minute.`);
+  }
+
+  /** The visitor's private copy, made when there is none. Never one that others can see. */
+  async function privateCopy(who, owner, repo, workflows) {
+    const lacks = ["repo", ...(workflows ? ["workflow"] : [])].filter((name) => !who.scopes?.includes(name));
+    if (lacks.length) throw wrong(403, `To make a private copy, GitShort needs your permission for private repositories${lacks.includes("workflow") ? " and for GitHub Actions workflows, which this one has" : ""}.`, undefined, lacks.join("&"));
+    const name = copyName(repo), had = await ask(who.token, place(who.login, name));
+    let copy = had.body;
+    if (had.status === 404) {
+      const made = await ask(who.token, "/user/repos", { method: "POST", body: JSON.stringify({ name, private: true, description: copyOf(owner, repo) }) });
+      if (made.status !== 201) throw told(made, "make a private repository");
+      copy = made.body;
+    } else if (had.status !== 200) throw told(had, "answer");
+    else if (copy.name?.toLowerCase() !== name.toLowerCase() || !isCopy(copy, owner, repo)) throw wrong(409, `You already have another repository named ${name}. Rename it on GitHub, then try again.`);
+    if (copy.private !== true) throw wrong(409, `${who.login}/${name} is public now, so nothing was sent. Make it private in Share, then try again.`);
+    await ready(who, copy.name, "private copy");
+    return { owner: copy.owner.login, repo: copy.name, fork: false, private: true };
+  }
+
+  /** Where this visitor's changes go: the repository itself when it is theirs, else a private copy where that is asked, else their fork, made when there is none. */
   async function target(q, r) {
-    const who = me(q), { owner, repo } = await small(q);
+    const who = me(q), { owner, repo, private: hidden, workflows } = await small(q);
     if (!OWNER.test(owner) || !NAME.test(repo)) throw wrong(400, "That is not a repository.");
-    if (owner.toLowerCase() === who.login.toLowerCase()) return answer(r, 200, { owner: who.login, repo, fork: false });
+    if (owner.toLowerCase() === who.login.toLowerCase()) return answer(r, 200, { owner: who.login, repo, fork: false, private: false });
+    if (hidden === true) return answer(r, 200, await privateCopy(who, owner, repo, workflows === true));
     const made = await ask(who.token, `/repos/${owner}/${repo}/forks`, { method: "POST", body: JSON.stringify({ default_branch_only: true }) });
     if (made.status !== 202) throw wrong(502, `GitHub did not make a fork: ${made.body.message ?? made.status}`);
     const mine = made.body;
     if (mine.owner?.login?.toLowerCase() !== who.login.toLowerCase()) throw wrong(502, "GitHub made the fork somewhere else.");
-    // GitHub answers before the fork's git is there.
-    for (let i = 0; i < 20; i++) {
-      if ((await refs(who, mine.name)).ok) return answer(r, 200, { owner: mine.owner.login, repo: mine.name, fork: true });
-      await new Promise((done) => setTimeout(done, 1500));
-    }
-    throw wrong(504, "GitHub is still making your fork. Try again in a minute.");
+    await ready(who, mine.name, "fork");
+    answer(r, 200, { owner: mine.owner.login, repo: mine.name, fork: true, private: false });
   }
 
   // ---- git's own two requests of a push, only ever to a repository of the visitor's ----
