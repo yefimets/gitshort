@@ -1,0 +1,5 @@
+/* After Fluid's theme; ui/scope.ts puts all of it under .gs-ui. Inter is Banda's own copy here. */
+:root { --fluid-accent: #f5c542; min-height: 0; background: none; font-family: 'Inter Variable', system-ui, sans-serif; font-size: 13px; line-height: 20px; }
+.gs-in { transform-origin: top right; animation: gs-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+@keyframes gs-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
+@media (prefers-reduced-motion: reduce) { .gs-in { animation: none; } }

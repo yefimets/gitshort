@@ -1,0 +1,5 @@
+/* After Fluid's theme: GitShort's own yellow, and the font it ships. */
+:root { --fluid-accent: #f5c542; }
+html, body { font-family: 'Inter Variable', system-ui, sans-serif; }
+/* The end of the GitHub sign-in window has these words only (server.mjs). */
+.signed { display: grid; min-height: 100vh; place-items: center; padding: 24px; text-align: center; font-size: 15px; line-height: 24px; }

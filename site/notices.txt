@@ -24,6 +24,18 @@ Node.js 26.13.0
 Playwright Core
   Apache-2.0. Source: https://github.com/microsoft/playwright
 
+Fluid Foldkit (GitShort's own pages and panels), with changes
+  MIT, Copyright (c) 2026 Micka Touillaud. Source: https://fff.timhanlon.com
+
+Foldkit 0.171.0, Effect 4.2.0, Motion 14.7.1, tailwind-merge 3.7.0, clsx 2.1.1, Tailwind CSS 4.2.2
+  MIT
+
+Lucide icons
+  ISC, Copyright (c) Lucide Contributors; portions MIT, Copyright (c) Cole Bemis (Feather). Source: https://lucide.dev
+
+Inter
+  OFL-1.1, Copyright (c) The Inter Project Authors. Source: https://github.com/rsms/inter
+
 wisp-js 0.5.4 (on the server)
   LGPL-3.0-or-later. Source: https://github.com/MercuryWorkshop/wisp-js
 

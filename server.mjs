@@ -32,11 +32,11 @@ const IDE = read("web/index.html")
   .replace(/<script type="module" crossorigin src="\.([^"]+)"><\/script>/, (_, src) => { entry = `/_/web${src}`; return `<link rel="modulepreload" href="${entry}">`; })
   .replaceAll(/(href|src)="\.\//g, '$1="/_/web/')
   .replace(/<link rel="manifest"[^>]*>/, "").replace(/<title>[^<]*<\/title>/, "<title>%TITLE%</title>")
-  .replace("</head>", () => `<link rel="icon" href="/_/site/icon.svg"><link rel="stylesheet" href="/_/site/boot.css"><script type="application/json" id="gitshort">%CONFIG%</script><script type="module" src="/_/vm/host.js"></script></head>`)
+  .replace("</head>", () => `<link rel="icon" href="/_/site/icon.svg"><link rel="stylesheet" href="/_/site/boot.css"><link rel="stylesheet" href="/_/ui/ide/main.css"><link rel="modulepreload" href="/_/ui/ide/main.js"><script type="application/json" id="gitshort">%CONFIG%</script><script type="module" src="/_/vm/host.js"></script></head>`)
   .replace("</body>", () => `${read("site/boot.html")}</body>`);
 if (!entry) throw new Error("web/index.html has no entry module");
 const HOME = read("site/index.html");
-const SIGNED = `<!doctype html><html lang="en"><meta charset="utf-8"><title>GitHub · GitShort</title><link rel="stylesheet" href="/_/site/home.css"><script type="module" src="/_/site/signed-in.js"></script><body><main><p class="lead">%WORDS%</p></main></body></html>`;
+const SIGNED = `<!doctype html><html lang="en" class="dark"><meta charset="utf-8"><title>GitHub · GitShort</title><link rel="stylesheet" href="/_/ui/home/main.css"><script type="module" src="/_/site/signed-in.js"></script><body><main class="signed"><p>%WORDS%</p></main></body></html>`;
 
 // As Banda's engine serves its page (engine/src/page.rs), and the VM's own needs: its workers, its JIT, Debian's mirror.
 const policy = `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; media-src 'self'; frame-src 'self'; font-src 'self' data:; connect-src 'self' ${SECURE ? "wss" : "ws"}://${HOST} blob: data: https://mirror.unkernel.dev https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
@@ -46,7 +46,7 @@ const SAFE = {
 };
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json", ".woff2": "font/woff2", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".patch": "text/plain; charset=utf-8" };
 // No GitHub owner can be named "_", so these never hide a repository.
-const ROOTS = [["/_/unkernel/", "node_modules/unkernel/dist"], ["/_/vm/", "vm"], ["/_/web/", "web"], ["/_/site/", "site"], ["/_/patches/", "patches"]];
+const ROOTS = [["/_/unkernel/", "node_modules/unkernel/dist"], ["/_/vm/", "vm"], ["/_/web/", "web"], ["/_/site/", "site"], ["/_/ui/", "ui/dist"], ["/_/patches/", "patches"]];
 
 // ---- who asks ------------------------------------------------------------------------
 

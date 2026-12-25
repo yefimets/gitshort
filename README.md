@@ -13,6 +13,13 @@ Needs Node 24.
     node server.mjs                  # http://127.0.0.1:8767
     ACCESS_CODE=… node server.mjs    # the IDE opens only with the code
 
+## Change its pages
+
+    cd ui && npx pnpm@10.33.0 install --ignore-scripts
+    npm run check && npm run build   # then commit ui/dist too
+
+Banda's theme has the same names as Fluid's, so `ui/scope.ts` puts all CSS of the IDE's page under `.gs-ui`.
+
 ## GitHub: updates, Share and Publish
 
 The Publish button (the IDE's top right corner) puts a visitor's changes on a branch of their own fork, or of the repository itself when it is theirs. Beside it, in place of Banda's clock and bell:
@@ -28,9 +35,10 @@ All of it is read from and written to GitHub's API; GitShort keeps none. Signing
 ## How it works
 
 - `server.mjs`: the start page, the IDE page, files, and the VMs' internet (Wisp: ports 80 and 443, no private addresses, limits for each visitor's address: `MAX_SOCKETS`, `GB_PER_DAY`, `GB_PER_DAY_ALL`).
-- `site/`: the start page and the loading screen.
+- `ui/`: the start page, the loading screen and the corner, in [Foldkit](https://foldkit.dev) with [Fluid Foldkit](https://fff.timhanlon.com) components, whose source is in `ui/src/fluid`. The server serves the built `ui/dist`, which is in git, so a server needs no build.
+- `site/`: the page the start page is drawn in, the icon and the notices.
 - `vm/host.js`: boots the VM ([unkernel](https://unkernel.dev)), clones the repository, installs the engine, Chromium, Claude Code and Codex, and writes the setup message. `vm/sw.js`: files from the VM.
-- `github.mjs`, `vm/corner.js`, `vm/publish.js`, `vm/github.js`: the corner with updates, Share and Publish. The server asks GitHub's API for the page. To publish, git in the VM writes the push, the page carries it, and the server adds the sign-in and passes it to GitHub. The sign-in is in a sealed cookie that neither the page's scripts nor the VM can read; the server keeps none.
+- `github.mjs`, `ui/src/ide/corner.ts`, `vm/publish.js`, `vm/github.js`: the corner with updates, Share and Publish. The server asks GitHub's API for the page. To publish, git in the VM writes the push, the page carries it, and the server adds the sign-in and passes it to GitHub. The sign-in is in a sealed cookie that neither the page's scripts nor the VM can read; the server keeps none.
 - `web/`: the built page of [Banda](https://github.com/0x1oceanlabs/banda) (commit f309b6f) with `patches/banda.patch`; `update-web.sh` takes a new build.
 - `deploy/`: a compose file and the lines for the Caddy in front of it. `deploy/.env` holds `ACCESS_CODE`, `SECRET`, `CADDY_NETWORK`, `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
 

@@ -1,7 +1,7 @@
-// The Publish button. Puts the Person's changes on a branch of their own GitHub repository: their fork, or the
-// repository itself when it is theirs. Git in the VM writes the push, this
+// Publish, without its panel (ui/src/ide/corner.ts). Puts the Person's changes on a branch of their own GitHub repository:
+// their fork, or the repository itself when it is theirs. Git in the VM writes the push, this
 // page carries it, and the server adds the sign-in, so no key to GitHub is ever in the VM, next to the repository's code.
-import { call, el, link, plain, popover, post, session, signIn as sign, title, words } from "/_/vm/github.js";
+import { call, plain, post } from "/_/vm/github.js";
 
 /** Files that are seldom meant for others; not ticked unless the Person does it. */
 const PRIVATE = /(^|\/)(\.env(\.(?!example$|sample$|template$)[^/]*)?|\.npmrc|\.netrc|id_(rsa|ed25519|ecdsa)|credentials(\.json)?|[^/]*\.(pem|key|p12|pfx|sqlite3?|db|log))$/i;
@@ -10,8 +10,8 @@ const BUILT = /(^|\/)(target|dist|build)\//;
 const INSTALLED = ["node_modules", ".venv", "venv", "__pycache__", ".next", ".cache"].map((d) => `-x ${d}/`).join(" ");
 const usual = ({ path, how }) => how !== "new" || !(PRIVATE.test(path) || BUILT.test(path));
 
-/** Answers the button; `done` hears of each push that went through. */
-export function publishing({ vm, dir, owner, repo, branch, note, done }) {
+/** The steps of publishing, which the panel asks for one after the other. */
+export function publishing({ vm, dir, owner, repo, branch, note }) {
   const git = async (script, env = {}, input) => {
     // The repository's hooks do not run: they are its code, and this is the Person's button.
     const r = await vm.exec("bash", ["-c", `set -e; cd "$DIR"; git() { command git -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"; }\n${script}`], { timeout: 600_000, input, env: { DIR: dir, GIT_TERMINAL_PROMPT: "0", ...env } });
@@ -74,7 +74,7 @@ git diff --cached --quiet || git commit -q --no-verify -m "$MESSAGE"`, {
     note(`[publish] ${words.trim()}`);
     if (failed) throw failed;
     if (end.code === 0) return;
-    if (/without `?workflow`? scope/i.test(words)) throw plain("These changes touch GitHub Actions workflows, which need one more permission from you.", { name: "Allow it on GitHub", run: () => signIn("workflow") });
+    if (/without `?workflow`? scope/i.test(words)) throw plain("These changes touch GitHub Actions workflows, which need one more permission from you.", "workflow");
     if (/fetch first|non-fast-forward/.test(words)) throw plain(`"${name}" on GitHub has changes that are not on this machine. Choose another branch name.`);
     const why = words.split("\n").filter((l) => /^remote: *\S|!|^error:|^fatal:/.test(l)).map((l) => l.replace(/^remote: */, "").trim()).slice(0, 6).join("\n");
     throw plain(`GitHub did not take the push.\n${why}`);
@@ -105,74 +105,14 @@ if [ -n "$FORK" ]; then R=gitshort; git remote set-url $R "$URL" 2>/dev/null || 
 git update-ref "refs/remotes/$R/$NAME" "refs/heads/$NAME"
 git config "branch.$NAME.remote" $R; git config "branch.$NAME.merge" "refs/heads/$NAME"`, { NAME: name, FORK: to.fork ? "yes" : "", URL: `https://github.com/${to.owner}/${to.repo}.git` });
 
-  // ---- the window's corner -----------------------------------------------------------------
-
-  let busy = false;
-  const button = el("button", { id: "pub-button", textContent: "Publish" });
-  const { show, open } = popover(button, "pub", "Publish", async () => { if (!busy) menu(); });
-  const signIn = (needs) => sign(show, () => void form(), needs);
-
-  function menu() {
-    session.then = undefined;
-    const { me } = session, mine = me?.login?.toLowerCase() === owner.toLowerCase();
-    show(title("Publish"), el("button", { type: "button", className: "way", onclick: () => (me?.login ? void form() : signIn()) },
-      el("b", { textContent: "Publish to GitHub" }),
-      el("small", { textContent: me?.login ? `To a branch of ${mine ? "your repository" : "your fork"}, as ${me.login}` : "Sign in, and your changes go to your own fork" })));
-  }
-
-  async function form() {
-    const { me } = session;
-    show(title("Publish to GitHub"), words("Looking at your changes…"));
-    let seen; try { seen = await look(); } catch (error) { return oops(error); }
-    const { files, ahead, name, base } = seen, mine = me.login.toLowerCase() === owner.toLowerCase();
-    const head = el("div", { className: "who" }, el("span", { textContent: `Signed in as ${me.login}` }), el("button", { type: "button", className: "quiet", textContent: "Sign out", onclick: async () => { await session.out(); menu(); } }));
-    if (!files.length && !ahead) return show(title("Publish to GitHub"), words("There is nothing to publish yet. Change something first, or ask your agent to."), head);
-    const branchBox = el("input", { value: name, required: true, spellcheck: false, autocomplete: "off", maxLength: 200 });
-    const message = el("input", { value: `Update ${repo}`, required: true, maxLength: 500 });
-    const ticks = files.map((f) => ({ f, box: el("input", { type: "checkbox", checked: usual(f) }) }));
-    const list = el("div", { className: "files" }, ...ticks.map(({ f, box }) => el("label", { title: f.path }, box, el("span", { textContent: f.path }), el("small", { textContent: f.how }))));
-    const count = el("span"), go = el("button", { textContent: "Publish" });
-    const tally = () => { const n = ticks.filter((t) => t.box.checked).length; count.textContent = `Files (${n} of ${files.length})`; message.disabled = !n; go.disabled = !n && !ahead; };
-    list.onchange = tally; tally();
-    const f = el("form", {},
-      el("label", {}, "Branch", branchBox),
-      files.length ? el("label", {}, "What changed", message) : null,
-      files.length ? el("div", { className: "group" }, count, list) : null,
-      ahead ? words(`${ahead} ${ahead === 1 ? "commit" : "commits"} already made here ${ahead === 1 ? "goes" : "go"} too.`) : null,
-      words(`Goes to ${mine ? `${owner}/${repo}` : `your fork of ${owner}/${repo}`}. Anyone who can see it there can see these files. Installed packages and caches stay here.`),
-      el("div", { className: "acts" }, go));
-    f.onsubmit = (event) => { event.preventDefault(); void send(branchBox.value.trim(), message.value.trim(), ticks.filter((t) => t.box.checked).map((t) => t.f.path), base); };
-    show(title("Publish to GitHub"), head, f);
-    branchBox.focus();
-  }
-
-  async function send(name, message, paths, base) {
-    if (busy) return;
-    busy = true; button.dataset.busy = "";
-    const step = words("Finding your repository on GitHub…"); step.setAttribute("role", "status");
-    show(title("Publishing…"), step);
-    try {
-      const to = await post("target", { owner, repo });
-      step.textContent = "Saving your changes…";
-      await commit(session.me, name, message, paths);
-      step.textContent = `Sending them to ${to.owner}/${to.repo}…`;
+  return {
+    /** What there is to publish; `on` is what is ticked at first. */
+    look: async () => { const seen = await look(); return { ...seen, files: seen.files.map((f) => ({ ...f, on: usual(f) })) }; },
+    target: () => post("target", { owner, repo }),
+    commit,
+    async push(to, name) {
       await push(to, name);
       await remember(to, name).catch((error) => note(`[publish] ${error.message}`));
-      const at = name.split("/").map(encodeURIComponent).join("/"), from = base.split("/").map(encodeURIComponent).join("/");
-      const compare = to.fork ? `https://github.com/${owner}/${repo}/compare/${from}...${to.owner}:${to.repo}:${at}?expand=1` : `https://github.com/${owner}/${repo}/compare/${from}...${at}?expand=1`;
-      show(title("Published"), words(`Your changes are on the branch "${name}" of ${to.owner}/${to.repo}.`),
-        el("div", { className: "acts" }, link("Open on GitHub", `https://github.com/${to.owner}/${to.repo}/tree/${at}`, "main"), name !== base || to.fork ? link("Propose them (pull request)", compare) : null));
-      open(true); done();
-    } catch (error) { oops(error); open(true); }
-    finally { busy = false; delete button.dataset.busy; }
-  }
-
-  function oops(error) {
-    note(`[publish] ${error.message}`);
-    if (error.status === 401) { session.me = {}; session.tell(); }
-    const act = error.act ?? (error.status === 401 ? { name: "Sign in with GitHub", run: () => signIn() } : { name: "Back", run: () => (session.me.login ? void form() : menu()) });
-    const p = words(error.message, "wrong"); p.setAttribute("role", "alert");
-    show(title("Not published"), p, el("div", { className: "acts" }, el("button", { type: "button", textContent: act.name, onclick: act.run })));
-  }
-  return button;
+    },
+  };
 }

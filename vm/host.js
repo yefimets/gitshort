@@ -3,7 +3,9 @@
 // socket (/ws) and its files (/b, /p, /u) go into the VM; nothing of it runs elsewhere.
 import { checkSupport, createKernel } from "/_/unkernel/web.mjs";
 import { websocketOver } from "/_/vm/ws.js";
-import { corner } from "/_/vm/corner.js";
+import { get, post } from "/_/vm/github.js";
+import { publishing } from "/_/vm/publish.js";
+import { boot as drawBoot, corner } from "/_/ui/ide/main.js";
 
 const $ = (id) => document.getElementById(id);
 const { owner, repo, branch, publish, files, page: PAGE, wisp } = JSON.parse($("gitshort").textContent);
@@ -15,9 +17,18 @@ const t0 = performance.now();
 const log = [];
 const H = (globalThis.bandaVM = { vm: null, door: 0, log, marks: {} });
 
+// The loading screen (ui/src/ide/boot.ts), and what the button beside a failure does.
+let act;
+const screen = drawBoot(() => act?.());
+let filled = 0;
+/** The bar's share, sent on only as it changes by a percent. */
+function fill(share) {
+  const now = Math.round(share * 100) / 100;
+  if (now !== filled) screen.say({ share: filled = now });
+}
 function say(text, share) {
-  $("vm-say").textContent = text;
-  if (share !== undefined) $("vm-bar").style.width = `${Math.round(share * 100)}%`;
+  screen.say({ text });
+  if (share !== undefined) fill(share);
   note(`[host] ${text}`);
 }
 function note(line) {
@@ -27,17 +38,8 @@ function note(line) {
 const mark = (name) => { H.marks[name] = Math.round(performance.now() - t0); note(`[mark] ${name}`); };
 function fail(error) {
   console.error(error);
-  $("vm-boot").hidden = false;
-  $("vm-card").dataset.failed = "";
-  $("vm-say").textContent = error?.message ?? String(error);
-  if (!error?.plain) { $("vm-log").textContent = log.slice(-12).join("\n"); $("vm-log").hidden = false; }
-  const acts = $("vm-acts");
-  acts.replaceChildren();
-  if (error?.act) { const b = document.createElement("button"); b.textContent = error.act.name; b.onclick = error.act.run; acts.append(b); }
-  const back = document.createElement("a");
-  back.href = "/"; back.textContent = "Open another repository";
-  acts.append(back);
-  acts.hidden = false;
+  act = error?.act?.run;
+  screen.say({ open: true, failed: { message: error?.message ?? String(error), log: error?.plain ? "" : log.slice(-12).join("\n"), act: error?.act?.name ?? "" } });
 }
 /** An error said in the Person's words, with no log under it. */
 const plain = (message, act) => Object.assign(new Error(message), { plain: true, act });
@@ -45,7 +47,7 @@ const plain = (message, act) => Object.assign(new Error(message), { plain: true,
 /** What still goes on behind the open window, said in a corner. */
 const doing = new Map();
 async function behind(name, work) {
-  const draw = () => { $("vm-chip").textContent = `Installing ${[...doing.keys()].join(", ")}…`; $("vm-chip").hidden = !doing.size || !H.marks.window; };
+  const draw = () => screen.say({ chip: doing.size && H.marks.window ? `Installing ${[...doing.keys()].join(", ")}…` : "" });
   behind.draw = draw;
   doing.set(name, true); draw();
   try { return await work; }
@@ -101,7 +103,7 @@ async function unpack(name, into, from, to) {
   await res.body.pipeThrough(new TransformStream({
     transform(chunk, out) {
       sent += chunk.length;
-      if (to) $("vm-bar").style.width = `${Math.round((from + (sent / size) * (to - from)) * 100)}%`;
+      if (to) fill(from + (sent / size) * (to - from));
       out.enqueue(chunk);
     },
   })).pipeTo(tar.stdin);
@@ -364,6 +366,8 @@ async function agent(program, line) {
 // ---- start -----------------------------------------------------------------------------
 
 const room = new BroadcastChannel("gitshort");
+screen.say({ name: NAME });
+requestAnimationFrame(() => requestAnimationFrame(() => $("gs-wait").remove()));
 
 async function start() {
   void navigator.storage?.persist?.();
@@ -373,9 +377,8 @@ async function start() {
     await Promise.race([H.vm?.exec("sync").catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
     location.replace(`/?moved=${encodeURIComponent(NAME)}`);
   };
-  $("vm-name").textContent = NAME;
   const known = about().then((it) => {
-    if (it?.description) $("vm-about").textContent = it.description.slice(0, 140);
+    if (it?.description) screen.say({ about: it.description.slice(0, 140) });
   });
   known.catch(() => {});
   await Promise.all([boot(), roads()]);
@@ -399,9 +402,9 @@ async function start() {
     const drawn = new MutationObserver(() => { if ($("root").childElementCount) { drawn.disconnect(); done(); } });
     drawn.observe($("root"), { childList: true });
   });
-  $("vm-boot").hidden = true;
+  screen.say({ open: false });
   mark("window");
-  if (publish) corner({ vm: H.vm, dir, owner, repo, branch, note });
+  if (publish) corner({ owner, repo, note, get, post, publishing: publishing({ vm: H.vm, dir, owner, repo, branch, note }) });
   behind.draw?.();
   await show(project);
   await H.browser;
@@ -426,7 +429,7 @@ const locked = async (lock) => {
       name: "Use it here",
       run: () => {
         room.postMessage("take");
-        delete $("vm-card").dataset.failed; $("vm-acts").hidden = true; say("Waiting for the other tab…");
+        screen.say({ failed: null }); say("Waiting for the other tab…");
         navigator.locks.request("banda-vm", locked).catch(fail);
       },
     });
