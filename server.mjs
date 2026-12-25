@@ -1,6 +1,6 @@
 // GitShort: gitshort.com/<owner>/<repo> opens a GitHub repository in Banda, on a Linux VM in the visitor's own tab.
 // This server hands out files and carries the VMs' internet; no repository, login or code of a visitor is kept on it. What a visitor publishes to GitHub passes through (github.mjs).
-import http from "node:http"; import { createReadStream, readFileSync, statSync } from "node:fs"; import path from "node:path";
+import http from "node:http"; import { createReadStream, readdirSync, readFileSync, statSync } from "node:fs"; import path from "node:path";
 import { isIPv6 } from "node:net";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { server as wisp, logging } from "@mercuryworkshop/wisp-js/server";
@@ -21,6 +21,18 @@ const LIMIT = { sockets: Number(env.MAX_SOCKETS ?? 4), day: Number(env.GB_PER_DA
 
 // ---- what is served ---------------------------------------------------------------
 
+// No GitHub owner can be named "_", so these never hide a repository.
+const ROOTS = [["/_/unkernel/", "node_modules/unkernel/dist"], ["/_/vm/", "vm"], ["/_/web/", "web"], ["/_/site/", "site"], ["/_/ui/", "ui/dist"], ["/_/patches/", "patches"]];
+// Cloudflare lets browsers keep scripts for hours, whatever this server says, and a new page with an old script breaks.
+// So all scripts and styles but Banda's, whose names have a hash, are asked for by the version of them all.
+const V = createHash("sha256");
+for (const dir of ["node_modules/unkernel/dist", "vm", "site", "ui/dist", "app"])
+  for (const one of readdirSync(path.join(here, dir), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort())
+    V.update(path.relative(here, one)).update("\0").update(readFileSync(one));
+const VERSION = V.update(readFileSync(path.join(here, "web/banda-sw.js"))).digest("hex").slice(0, 16);
+const versioned = (text) => text
+  .replace(/\/_\/(?=(?:unkernel|vm|site|ui)\/|web\/banda-sw\.js)/g, `/_/v/${VERSION}/`)
+  .replace(/\/__gitshort\/(?:shell|page)\.js/g, `$&?v=${VERSION}`);
 const read = (f) => readFileSync(path.join(here, f), "utf8");
 const FILES = {};
 for (const name of ["debian.erofs", "tools.tar.zst", "chromium.tar.zst", "banda-engine.tar.zst"])
@@ -30,15 +42,15 @@ const escape = (s) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // Banda's built page; its entry module waits for the VM (vm/host.js imports it).
 let entry;
-const IDE = read("web/index.html")
+const IDE = versioned(read("web/index.html")
   .replace(/<script type="module" crossorigin src="\.([^"]+)"><\/script>/, (_, src) => { entry = `/_/web${src}`; return `<link rel="modulepreload" href="${entry}">`; })
   .replaceAll(/(href|src)="\.\//g, '$1="/_/web/')
   .replace(/<link rel="manifest"[^>]*>/, "").replace(/<title>[^<]*<\/title>/, "<title>%TITLE%</title>")
   .replace("</head>", () => `<link rel="icon" href="/_/site/icon.svg"><link rel="stylesheet" href="/_/site/boot.css"><link rel="stylesheet" href="/_/ui/ide/main.css"><link rel="modulepreload" href="/_/ui/ide/main.js"><script type="application/json" id="gitshort">%CONFIG%</script><script type="module" src="/_/vm/host.js"></script></head>`)
-  .replace("</body>", () => `${read("site/boot.html")}</body>`);
+  .replace("</body>", () => `${read("site/boot.html")}</body>`));
 if (!entry) throw new Error("web/index.html has no entry module");
-const HOME = read("site/index.html");
-const SIGNED = `<!doctype html><html lang="en" class="dark"><meta charset="utf-8"><title>GitHub · GitShort</title><link rel="stylesheet" href="/_/ui/home/main.css"><script type="module" src="/_/site/signed-in.js"></script><body><main class="signed"><p>%WORDS%</p></main></body></html>`;
+const HOME = versioned(read("site/index.html"));
+const SIGNED = versioned(`<!doctype html><html lang="en" class="dark"><meta charset="utf-8"><title>GitHub · GitShort</title><link rel="stylesheet" href="/_/ui/home/main.css"><script type="module" src="/_/site/signed-in.js"></script><body><main class="signed"><p>%WORDS%</p></main></body></html>`);
 
 // As Banda's engine serves its page (engine/src/page.rs), and the VM's own needs: its workers, its JIT, Debian's mirror.
 const policy = `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; media-src 'self'; frame-src 'self' ${APPS.join(" ")}; font-src 'self' data:; connect-src 'self' ${SECURE ? "wss" : "ws"}://${HOST} blob: data: https://mirror.unkernel.dev https://api.github.com; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
@@ -47,8 +59,6 @@ const SAFE = {
   "x-content-type-options": "nosniff", "referrer-policy": "strict-origin-when-cross-origin", ...(SECURE && { "strict-transport-security": "max-age=31536000" }),
 };
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json", ".woff2": "font/woff2", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".patch": "text/plain; charset=utf-8" };
-// No GitHub owner can be named "_", so these never hide a repository.
-const ROOTS = [["/_/unkernel/", "node_modules/unkernel/dist"], ["/_/vm/", "vm"], ["/_/web/", "web"], ["/_/site/", "site"], ["/_/ui/", "ui/dist"], ["/_/patches/", "patches"]];
 
 // ---- who asks ------------------------------------------------------------------------
 
@@ -99,7 +109,7 @@ const s = http.createServer((q, r) => {
   if (publish && u.pathname.startsWith("/_/github/")) { if (allowed(q)) void publish(q, r, u); else r.writeHead(403).end(); return; }
   if (q.method !== "GET" && q.method !== "HEAD") { r.writeHead(405).end(); return; }
   if (u.pathname === "/") return home(q, r, 200);
-  if (u.pathname === "/sw.js") return file(q, r, path.join(here, "vm/sw.js"), "no-cache");
+  if (u.pathname === "/sw.js") return script(q, r, path.join(here, "vm/sw.js"), "no-cache");
   if (u.pathname === "/robots.txt") { r.writeHead(200, { "content-type": TYPES[".txt"] }).end("User-agent: *\nAllow: /$\nDisallow: /\n"); return; }
   if (u.pathname.startsWith("/_/")) return asset(q, r, u.pathname);
   const at = repository(u.pathname);
@@ -112,14 +122,14 @@ const s = http.createServer((q, r) => {
 });
 
 /** An app's origin: only the frame's own files. The app itself comes from the visitor's VM, by the service worker (app/sw.js). */
-const SHELL = read("app/shell.html").replace("%ORIGIN%", ORIGIN);
+const SHELL = versioned(read("app/shell.html")).replace("%ORIGIN%", ORIGIN);
 function appSide(q, r, pathname) {
   const own = { ...SAFE, "cross-origin-resource-policy": "cross-origin", "cross-origin-opener-policy": "unsafe-none", "cache-control": "no-cache" };
   if (q.method !== "GET" && q.method !== "HEAD") return void r.writeHead(405, own).end();
   if (pathname === "/__gitshort/") return void r.writeHead(200, { ...own, "content-type": TYPES[".html"], "content-security-policy": `default-src 'self'; style-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors ${ORIGIN}` }).end(SHELL);
   const name = /^\/__gitshort\/(shell|sw|page)\.js$/.exec(pathname)?.[1];
   if (!name) return void r.writeHead(404, { ...own, "content-type": TYPES[".txt"] }).end("This address shows an app that runs in an open GitShort tab. Open it there.");
-  file(q, r, path.join(here, `app/${name}.js`), "no-cache", { ...own, "service-worker-allowed": "/" });
+  script(q, r, path.join(here, `app/${name}.js`), "no-cache", { ...own, "service-worker-allowed": "/" });
 }
 
 async function takeCode(q, r) {
@@ -133,12 +143,25 @@ async function takeCode(q, r) {
 function asset(q, r, pathname) {
   const m = /^\/_\/files\/([0-9a-f]{16})\/([\w.-]+)$/.exec(pathname);
   if (m) return FILES[m[2]] === m[1] ? file(q, r, path.join(here, "files", m[2]), "public, max-age=31536000, immutable") : lost(r);
+  // One of another version, as a tab open since before an update asks for: today's, and nobody keeps it.
+  const v = /^\/_\/v\/([0-9a-f]{16})(?=\/)/.exec(pathname);
+  if (v) pathname = `/_${pathname.slice(v[0].length)}`;
   const root = ROOTS.find(([p]) => pathname.startsWith(p));
   if (!root) return lost(r);
   const dir = path.join(here, root[1]);
   let f; try { f = path.join(dir, path.normalize("/" + decodeURIComponent(pathname.slice(root[0].length)))); } catch { return lost(r); }
   if (!f.startsWith(dir + path.sep)) return lost(r);
-  file(q, r, f, pathname.startsWith("/_/web/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
+  if (pathname.startsWith("/_/web/assets/") || v?.[1] === VERSION) return script(q, r, f, "public, max-age=31536000, immutable");
+  script(q, r, f, v ? "no-store" : "no-cache");
+}
+
+/** A file of ours; a script or a style that names others names their version too. Banda's assets are as they were built. */
+function script(q, r, f, cache, more) {
+  if (!/\.(m?js|css)$/.test(f) || f.startsWith(path.join(here, "web") + path.sep) || f.startsWith(path.join(here, "node_modules") + path.sep)) return file(q, r, f, cache, more);
+  let body; try { body = Buffer.from(versioned(readFileSync(f, "utf8"))); } catch { return lost(r); }
+  const head = { ...SAFE, "content-type": TYPES[path.extname(f)], etag: `"${createHash("sha256").update(body).digest("hex").slice(0, 16)}"`, "cache-control": cache, ...more };
+  if (q.headers["if-none-match"]?.replace(/^W\//, "") === head.etag) return void r.writeHead(304, head).end();
+  r.writeHead(200, { ...head, "content-length": body.length }).end(q.method === "HEAD" ? undefined : body);
 }
 const lost = (r) => void r.writeHead(404, SAFE).end("not found");
 
