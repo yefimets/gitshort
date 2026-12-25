@@ -384,9 +384,20 @@ T=$(banda call browser.open --project $P | grep -o 'Opened tab [0-9]*' | grep -o
 }
 
 /** Installs an Agent's CLI where it is missing, with its vendor's own installer, as
- * Banda's setup does (platform/harnesses/engine/src/kinds.rs); signing in is the Person's. */
-async function agent(program, line) {
-  if (await sh(`[ -x ~/.local/bin/${program} ] && echo yes || true`)) return;
+ * Banda's setup does (platform/harnesses/engine/src/kinds.rs); signing in is the Person's.
+ * One that is there is brought up to date with `update`, if given: Banda's models are the
+ * CLI's own, so an old one lacks the new. When that fails, the old one goes on. */
+async function agent(program, line, update) {
+  if (await sh(`[ -x ~/.local/bin/${program} ] && echo yes || true`)) {
+    if (!update) return;
+    const version = () => sh(`~/.local/bin/${program} --version`);
+    const before = await version();
+    await sh(`${update} </dev/null`);
+    const now = await version();
+    note(`[host] ${program}: ${before === now ? now : `${before} -> ${now}`}`);
+    if (before !== now) await sh(`banda call harnesses.setup --params '{"harness":"${program}"}' >/dev/null 2>&1 || true`);
+    return;
+  }
   for (let i = 0; ; i++) {
     try { await sh(`set -o pipefail; ${line} && [ -x ~/.local/bin/${program} ]`); break; }
     catch (error) { if (i === 2) throw error; note(`[host] ${program}: ${error.message}`); await new Promise((r) => setTimeout(r, 3000)); }
@@ -419,7 +430,7 @@ async function start() {
   cloning.catch(() => {});
   await install();
   H.browser = behind("the browser", chromium());
-  void behind("Claude Code", agent("claude", "curl -fsSL https://claude.ai/install.sh | bash"))
+  void behind("Claude Code", agent("claude", "curl -fsSL https://claude.ai/install.sh | bash", "~/.local/bin/claude update"))
     .then(() => behind("Codex", agent("codex", "curl -fsSL https://chatgpt.com/codex/install.sh | sh")));
   await engine();
   H.waiting = true;
